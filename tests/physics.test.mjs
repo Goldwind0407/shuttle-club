@@ -1,0 +1,102 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { simulate, solveLaunch, bouncePath, turnoverAngle, terminalVelocity, netTop, STEP } from '../public/src/physics.js';
+
+test('自由落體收斂到終端速度約 6.7 m/s', () => {
+  const r = simulate({ start: [0, 30, 3], dir: [0, -1], u: 0, w: 0, seconds: 10, record: true });
+  assert.equal(r.landed, true);
+  assert.ok(Math.abs(-r.vel[1] - terminalVelocity()) < .05, 'vy=' + r.vel[1]);
+  assert.ok(terminalVelocity() > 6.5 && terminalVelocity() < 6.9);
+});
+
+test('殺球受阻力快速減速：落地時速度不到出手的 45%', () => {
+  const u = 80, w = -8;
+  const r = simulate({ start: [0, 2.6, 5.8], dir: [0, -1], u, w, seconds: 3, record: true });
+  assert.equal(r.fault, 'ground');
+  assert.ok(r.path.at(-1)[2] < 0, '應落在對方半場');
+  assert.ok(Math.hypot(...r.vel) < .45 * Math.hypot(u, w));
+});
+
+test('高遠球反求後落點誤差 < 10 cm，弧頂高於 4 m', () => {
+  const start = [0, 2.4, 5.5], aim = [.5, 0, -6];
+  const { u, w, dir } = solveLaunch(start, aim, 'clear');
+  const r = simulate({ start, dir, u, w, seconds: 8, record: true });
+  const land = r.path.at(-1), top = Math.max(...r.path.map(p => p[1]));
+  assert.equal(r.fault, 'ground');
+  assert.ok(Math.hypot(land[0] - aim[0], land[2] - aim[2]) < .1);
+  assert.ok(top > 4 && top < 12, 'apex=' + top);
+});
+
+test('掛網：球掉回擊球方場地，不會停在半空', () => {
+  const r = simulate({ start: [0, 1.0, 3], dir: [0, -1], u: 15, w: 0, seconds: 4, record: true });
+  assert.equal(r.fault, 'net');
+  assert.equal(r.landed, true);
+  assert.ok(r.path.at(-1)[2] > 0, '應落在擊球方');
+  assert.equal(r.path.at(-1)[1], 0);
+});
+
+test('擦網：球心高於網帶時減速翻過網，落在對方前場', () => {
+  const r = simulate({ start: [0, netTop(0) + .02, .05], dir: [0, -1], u: 3, w: 0, seconds: 3, record: true });
+  assert.equal(r.cord, true);
+  assert.equal(r.fault, 'ground');
+  const land = r.path.at(-1);
+  assert.ok(land[2] < 0 && land[2] > -1, 'z=' + land[2]);
+});
+
+test('落地彈跳很小並在 0.7 秒內停住', () => {
+  const p = bouncePath([0, 0, 0], [2, -6.7, -1]);
+  assert.ok(Math.max(...p.map(q => q[1])) < .1);
+  const a = p.at(-1), b = p.at(-2);
+  assert.ok(Math.hypot(a[0] - b[0], a[2] - b[2]) < 1e-6);
+});
+
+test('羽球翻轉在 0.15 秒內穩定，且有過衝', () => {
+  assert.equal(turnoverAngle(Math.PI, 0), Math.PI);
+  assert.ok(Math.abs(turnoverAngle(Math.PI, .15)) < .05 * Math.PI);
+  let min = Infinity; for (let t = 0; t < .15; t += .001) min = Math.min(min, turnoverAngle(Math.PI, t));
+  assert.ok(min < 0, '欠阻尼應有過衝');
+});
+
+test('積分步長固定 240 Hz，結果可重現', () => {
+  const a = simulate({ start: [1, 2, 4], dir: [0, -1], u: 20, w: 5, seconds: 3, record: true });
+  const b = simulate({ start: [1, 2, 4], dir: [0, -1], u: 20, w: 5, seconds: 3, record: true });
+  assert.deepEqual(a.path, b.path);
+  assert.equal(STEP, 1 / 240);
+});
+
+// 球種校準：數值範圍取自業餘至職業選手的公開量測（出手速度、飛行時間、弧頂高度）。
+const shot = (kind, start, aim) => { const r = solveLaunch(start, aim, kind); const f = simulate({ start, dir: r.dir, u: r.u, w: r.w, seconds: 8, record: true }); return { kmh: Math.hypot(r.u, r.w) * 3.6, time: f.path.length / 240, apex: Math.max(...f.path.map(p => p[1])), f }; };
+test('球種校準：高遠球 1.6–2.4 s、弧頂 5–8 m', () => { const s = shot('clear', [0, 2.5, 5.8], [1, 0, -6.1]); assert.ok(s.time > 1.6 && s.time < 2.4 && s.apex > 5 && s.apex < 8, JSON.stringify(s)); });
+test('球種校準：殺球出手 150–450 km/h、0.4–0.8 s 落地', () => { const s = shot('smash', [0, 2.6, 5], [1.5, 0, -4]); assert.ok(s.kmh > 150 && s.kmh < 450 && s.time > .4 && s.time < .8); });
+test('球種校準：網前撲球 > 60 km/h，0.45 s 內落地', () => { const s = shot('kill', [0, 1.9, .8], [1, 0, -3.3]); assert.ok(s.kmh > 60 && s.time < .45, JSON.stringify({ kmh: s.kmh, t: s.time })); });
+test('球種校準：吊球 0.8–1.4 s 落在前場且過網', () => { const s = shot('drop', [0, 2.4, 5.5], [1.5, 0, -1.4]); assert.ok(s.time > .8 && s.time < 1.4 && s.f.fault === 'ground'); });
+test('球種校準：高遠發球弧頂 > 5.5 m', () => { const s = shot('highServe', [1, 1.05, 2.4], [-1.6, 0, -5.6]); assert.ok(s.apex > 5.5); });
+
+// 擊球失誤模型：以固定亂數種子做蒙地卡羅，確認失誤率落在合理區間。
+import { applyShotError, errorScale, lowContact } from '../public/src/physics.js';
+import { lineCall } from '../public/src/rules.js';
+function errorRate(kind, start, aim, ctx, n = 600) {
+  let seed = 11; const rng = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  let bad = 0;
+  for (let i = 0; i < n; i++) {
+    const a = aim(rng), s = solveLaunch(start, a, kind);
+    const e = applyShotError(s, kind, errorScale({ ...ctx, low: lowContact(kind, start[1]) }), rng);
+    const f = simulate({ start, dir: e.dir, u: e.u, w: e.w, seconds: 8, record: true });
+    if (f.fault === 'net' || !lineCall({ x: f.path.at(-1)[0], z: f.path.at(-1)[2] }, { receiverSign: -1 }).in) bad++;
+  }
+  return bad / n;
+}
+const deepAim = r => [(r() < .5 ? -1 : 1) * (1.85 + r() * .85), 0, -(5.45 + r() * .76)];
+test('失誤率：舒適高遠球 < 6%，跑動伸展時明顯上升', () => {
+  const easy = errorRate('clear', [0, 2.4, 5.6], deepAim, {}), hard = errorRate('clear', [0, 2.4, 5.6], deepAim, { stretch: .4, speed: 3 });
+  assert.ok(easy > 0 && easy < .06, 'easy=' + easy); assert.ok(hard > easy * 2, 'hard=' + hard);
+});
+test('失誤率：撲救約三到六成救不回來', () => {
+  const r = errorRate('save', [0, .5, 3.5], rr => [(rr() * 2 - 1) * 1.2, 0, -(3.8 + rr() * 1.4)], { stretch: .6, speed: 3, airborne: true });
+  assert.ok(r > .3 && r < .6, 'save=' + r);
+});
+test('失誤倍率：落點輔助最多減半、條件越差倍率越大', () => {
+  assert.equal(errorScale({}), 1); assert.equal(errorScale({ assist: 1 }), .5);
+  assert.ok(errorScale({ stretch: .5 }) > errorScale({ stretch: .2 }));
+  assert.ok(lowContact('smash', 1.6) > lowContact('smash', 2.2));
+});
