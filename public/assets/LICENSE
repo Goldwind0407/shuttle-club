@@ -19,3 +19,24 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+Three.js r170 example modules
+loaders/GLTFLoader.js, utils/BufferGeometryUtils.js and utils/SkeletonUtils.js
+are distributed under the Three.js MIT license above.
+Source: https://github.com/mrdoob/three.js/tree/r170/examples/jsm
+
+models/player.glb
+The mesh is derived from this project's player geometry. The five in-place
+clips are edited and retargeted from the CMU Graphics Lab Motion Capture
+Database, via Bruce Hahn's BVH conversion distributed at
+https://github.com/una-dinosauria/cmu-mocap/tree/master/data .
+Source takes and inclusive source frame ranges at 120 Hz:
+  idle       111_28  standing still            60-300
+  ready       16_01  pre-jump knee flexion     78-96 (forward and reverse)
+  run         09_01  run                       18-102
+  split-step  16_01  jump, reduced envelope    74-210
+  lunge      144_17  lunges                   435-629
+The data used in this project was obtained from mocap.cs.cmu.edu.
+The database was created with funding from NSF EIA-0196217.
+CMU permits use in commercially sold products but prohibits resale of the
+motion data itself, including converted data. See https://mocap.cs.cmu.edu/ .

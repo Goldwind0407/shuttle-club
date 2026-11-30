@@ -142,7 +142,7 @@ body.landscape-menu #padView,body.landscape-menu #padReplay{display:none}
 </style>
 <meta name="theme-color" content="#0c2229"><meta name="description" content="羽步雙打球館：五分制單雙打、擬真羽球物理、戰術跑位課與轉播式慢動作回放。">
 <link rel="icon" href="assets/icon-192.png"><link rel="apple-touch-icon" href="assets/icon-192.png"><link rel="manifest" href="game.webmanifest">
-<script type="importmap">{"imports":{"three":"./assets/three.module.min.js","orbit":"./assets/OrbitControls.js"}}</script>
+<script type="importmap">{"imports":{"three":"./assets/three.module.min.js","orbit":"./assets/OrbitControls.js","GLTFLoader":"./assets/loaders/GLTFLoader.js","SkeletonUtils":"./assets/utils/SkeletonUtils.js"}}</script>
 </head><body>
 <header><div class="brand"><span class="logo" aria-hidden="true">羽</span><span>羽步球館<small>SHUTTLE CLUB · V11</small></span></div><div class="actions"><button id="view">換視角</button><button id="reset">重置</button><button id="markers" aria-pressed="true">六點標記</button></div></header>
 <main><div class="topline"><h1>雙打練習賽</h1><nav class="tabs" aria-label="遊戲模式"><button data-tab="matchPanel" aria-pressed="true">比賽</button><button data-tab="lessonPanel" aria-pressed="false">戰術教室</button><button data-tab="drillPanel" aria-pressed="false">六點步法</button></nav></div>
@@ -402,7 +402,7 @@ function setupAvatar(player){
   }
   bust.clear();
   for(const part of player.upperBody.children){
-   if(part.isMesh){
+   if(part.isMesh||part===player.head){
     const copy=portraitPart(part);copy.visible=true;if(part===player.head)copy.rotation.set(0,0,0);bust.add(copy);
    }else if(player.arms.includes(part)){
     const shoulder=new T.Group();shoulder.position.copy(part.position);
@@ -468,10 +468,12 @@ function batchPlayer(p){
  const bones=[p.pelvisRig,p.upperBody,p.head,...p.legs.flatMap(l=>[l.hip,l.knee,l.shoe]),...p.arms.flatMap(a=>[a,a.userData.elbow]),p.racket];
  const head=[],body=[];
  function collect(obj,bone,isHead){
-  if(!obj.visible&&obj!==p.head)return;
+  if(obj.isSkinnedMesh||(!obj.visible&&obj!==p.head))return;
+  const replaced=p.motion?.baseParts.has(obj);
+  if(replaced)obj.layers.disable(0);
   if(bones.includes(obj))bone=obj;
   isHead||=obj===p.head;
-  if(obj.isMesh&&obj.material.isMeshStandardMaterial&&!obj.material.map)(isHead?head:body).push([obj,bone]);
+  if(obj.isMesh&&obj.material.isMeshStandardMaterial&&!obj.material.map&&!replaced)(isHead?head:body).push([obj,bone]);
   for(const child of obj.children)collect(child,bone,isHead);
  }
  collect(p.pelvisRig,p.pelvisRig,false);
@@ -484,13 +486,150 @@ function portraitPart(part){
  for(const child of part.children){const sub=portraitPart(child);if(sub)copy.add(sub)}
  return copy;
 }
+// 片段時間與遊戲時間分離；未來揮拍素材以原始影格標示接觸點。
+function captureTime(progress,duration,marker){
+ const t=clamp(progress,0,1);
+ if(!marker)return t*duration;
+ const hit=marker.contactFrame/marker.fps;
+ return t<CONTACT_AT?hit*t/CONTACT_AT:hit+(duration-hit)*(t-CONTACT_AT)/(1-CONTACT_AT);
+}
+// The authored GLB keeps editable materials. Combine its rigidly weighted body
+// surfaces once in bind space, then share the geometry across all four clones.
+function mergeMotionBody(scene,mergeGeometries){
+ const parts=[];
+ scene.traverse(o=>{if(o.isSkinnedMesh&&o.material.name!=='Face')parts.push(o)});
+ const geometries=parts.map(part=>{
+  const g=part.geometry.clone(),role=part.material.name;
+  const slot=role==='Skin'?1:role==='Team'||role==='Jersey'?2:0;
+  g.setAttribute('kitSlot',new T.Float32BufferAttribute(new Float32Array(g.attributes.position.count).fill(slot),1));
+  return g;
+ });
+ const merged=mergeGeometries(geometries);
+ if(!merged)throw Error('Incompatible player mesh attributes');
+ parts[0].geometry=merged;parts[0].material=mat(0xffffff);parts[0].material.name='Body';
+ for(const part of parts.slice(1))part.removeFromParent();
+ for(const g of geometries)g.dispose();
+}
+class MotionPlayer{
+ constructor(player,game,rig,clips,runSpeed){
+  this.player=player;this.game=game;this.mixer=new T.AnimationMixer(rig);
+  this.actions=new Map();this.runSpeed=runSpeed;
+  for(const clip of clips){
+   const action=this.mixer.clipAction(clip);
+   if(['lunge','split-step'].includes(clip.name)){action.paused=true;action.loop=T.LoopOnce;action.clampWhenFinished=true}
+   action.setEffectiveWeight(clip.name==='idle'?1:0).play();
+   this.actions.set(clip.name,action);
+  }
+  const targets={Pelvis:player.pelvisRig,Chest:player.chest,UpperBody:player.upperBody,Head:player.head,Shirt:player.shirt};
+  this.links=[];
+  for(const [i,side] of ['L','R'].entries()){
+   const l=player.legs[i],arm=player.arms[i];
+   for(const [suffix,node] of Object.entries({Hip:l.hip,Knee:l.knee,Foot:l.shoe,Toe:l.toe,Arm:arm,Elbow:arm.userData.elbow})){
+    const name=side+suffix;targets[name]=node;
+    this.links.push({source:rig.getObjectByName(name),node,leg:!['Arm','Elbow'].includes(suffix)});
+   }
+  }
+  this.hips=rig.getObjectByName('Pelvis');this.chest=rig.getObjectByName('Chest');
+  const surfaces=[];rig.traverse(o=>{if(o.isSkinnedMesh)surfaces.push(o)});
+  if(!surfaces.length||this.links.some(l=>!l.source)||!this.hips||!this.chest)throw Error('Incomplete player rig');
+  this.baseParts=new Set();
+  const mark=o=>{
+   if(o===player.skirt||o===player.racket)return;
+   if(o===player.head){this.baseParts.add(player.face);return}
+   if(o.isMesh&&o.material.isMeshStandardMaterial&&!o.material.map)this.baseParts.add(o);
+   for(const c of o.children)if(!c.isSkinnedMesh)mark(c);
+  };
+  mark(player.pelvisRig);
+  this.skin=player.skinMaterial.clone();
+  this.skin.vertexColors=true;
+  const body=mat(0xffffff);body.vertexColors=true;
+  const teamTone=new T.Color(player.teamColor);
+  body.onBeforeCompile=shader=>{
+   shader.uniforms.skinTone={value:this.skin.color};
+   shader.uniforms.teamTone={value:teamTone};
+   shader.vertexShader='attribute float kitSlot;\nuniform vec3 skinTone, teamTone;\n'+shader.vertexShader.replace(
+    '#include <color_vertex>','#include <color_vertex>\nvColor.rgb *= kitSlot > 1.5 ? teamTone : (kitSlot > 0.5 ? skinTone : vec3(1.0));');
+  };
+  // 所有材質面共用一份骨矩陣。比賽與回放仍指向同一組實際關節。
+  const skeleton=surfaces[0].skeleton;
+  const bones=skeleton.bones.map(b=>targets[b.name]);
+  if(bones.some(b=>!b))throw Error('Unknown skin joint');
+  skeleton.bones=bones;
+  for(const surface of surfaces){
+   const role=surface.material.name;
+   surface.material=role==='Face'?this.skin:body;
+   surface.frustumCulled=false;surface.castShadow=true;surface.bind(skeleton,new T.Matrix4());
+   (role==='Face'?player.head:player.root).add(surface);
+  }
+  this.turn=new T.Quaternion();this.inverseTurn=new T.Quaternion();this.rotation=new T.Quaternion();
+  this.blend=1;this.posed=false;this.state='idle';player.drawRevision=-1;
+ }
+ reset(){
+  this.blend=1;this.state='idle';
+  for(const [name,action] of this.actions){
+   action.time=0;action.setEffectiveWeight(name==='idle'?1:0);
+  }
+ }
+ sample(dt){
+  const p=this.player,speed=p.vel.length();
+  if(p.dive||p.pounce>0||p.jump>0){
+   this.blend=0;p.pelvisRig.position.y=0;
+   for(const {toe} of p.legs)toe.quaternion.identity();
+   return;
+  }
+  const active=this.game.state==='rally'||this.game.state==='lesson'||p.servePrep;
+  const state=p.lunge>0?'lunge':p.split>0?'split-step':speed>.14?'run':active?'ready':'idle';
+  const ease=1-Math.exp(-dt*(state==='split-step'?48:22));
+  this.blend+=(1-this.blend)*ease;this.state=state;
+  for(const [name,action] of this.actions){
+   const weight=T.MathUtils.lerp(action.weight,name===state?1:0,ease);
+   action.setEffectiveWeight(weight<.0001?0:weight);
+   if(name==='run')action.timeScale=speed/this.runSpeed;
+   if(name===state&&action.paused){
+    const phase=name==='lunge'?1-p.lunge/.5:1-p.split/.24;
+    action.time=captureTime(phase,action.getClip().duration);
+   }
+  }
+  this.mixer.update(dt);
+  const upperFree=!p.stroke&&!p.servePrep;
+  // 腿部擺動轉向實際位移，人物面向、移動速度與遊戲座標保持獨立。
+  const heading=p.visualYaw||0,rx=p.vel.x*Math.cos(heading)-p.vel.z*Math.sin(heading);
+  const rz=p.vel.x*Math.sin(heading)+p.vel.z*Math.cos(heading);
+  const steer=state==='run'?Math.atan2(-rx,-rz):0;
+  this.turn.setFromAxisAngle(_up,steer);this.inverseTurn.copy(this.turn).invert();
+  const amount=this.blend;
+  for(const {source,node,leg} of this.links){
+   if(!leg&&!upperFree)continue;
+   this.rotation.copy(source.quaternion);
+   if(leg&&steer)this.rotation.premultiply(this.turn).multiply(this.inverseTurn);
+   node.quaternion.slerp(this.rotation,amount);
+  }
+  if(upperFree)p.chest.quaternion.slerp(this.chest.quaternion,amount);
+  p.pelvisRig.position.y=(this.hips.position.y-p.model.position.y)*amount;
+ }
+}
+async function loadMotionPlayers(game){
+ try{
+  const [{GLTFLoader},{clone},{mergeGeometries}]=await Promise.all([
+   import('GLTFLoader'),import('SkeletonUtils'),import('./assets/utils/BufferGeometryUtils.js')
+  ]);
+  const asset=await new GLTFLoader().loadAsync('./assets/models/player.glb');
+  const names=['idle','ready','run','split-step','lunge'];
+  const clips=names.map(name=>asset.animations.find(clip=>clip.name===name));
+  const run=asset.parser.json.animations.find(clip=>clip.name==='run')?.extras?.metresPerSecond;
+  if(clips.some(clip=>!clip)||!(run>0))throw Error('Incomplete phase-one clips');
+  mergeMotionBody(asset.scene,mergeGeometries);
+  for(const team of game.match.roster)for(const p of team)p.motion=new MotionPlayer(p,game,clone(asset.scene),clips,run);
+  return true;
+ }catch(error){console.warn('球員動捕素材未載入，使用原有骨架動畫。',error);return false}
+}
 class Player{
  constructor(scene,z,color){
   this.root=new T.Group();scene.add(this.root);this.root.position.z=z;
   this.model=new T.Group();this.root.add(this.model);if(z<0)this.model.rotation.y=Math.PI;
   const skin=mat(0xce946d),kit=mat(color),dark=mat(0x19303e),white=mat(0xeaf2ed);
   this.side=Math.sign(z);
-  const joint=(parent,x,y,z)=>{const g=new T.Group();parent.add(g);g.position.set(x,y,z);return g};
+  const joint=(parent,x,y,z)=>{const g=new T.Bone();parent.add(g);g.position.set(x,y,z);return g};
   this.pelvisRig=joint(this.model,0,0,0);
   this.chest=joint(this.pelvisRig,0,.9,0);
   this.upperBody=joint(this.chest,0,-.9,0);
@@ -519,7 +658,8 @@ class Player{
   this.shirt=body;body.scale.z=.72;
   mesh(this.upperBody,new T.CylinderGeometry(.088,.096,.13,12),skin,0,1.45,0);
   mesh(this.pelvisRig,new T.CapsuleGeometry(.17,.12,5,14),dark,0,.84,0).scale.x=1.2;
-  this.head=mesh(this.upperBody,new T.SphereGeometry(.173,20,16),skin,0,1.62,-.035);
+  this.head=joint(this.upperBody,0,1.62,-.035);
+  this.face=mesh(this.head,new T.SphereGeometry(.173,20,16),skin);
   this.skinMaterial=skin;this.hairMaterial=mat(0x282127);
   this.haircut=new T.Group();this.head.add(this.haircut);
   const number=({[0x248cf4]:'07',[0x20d8bc]:'12',[0xf55747]:'09',[0xf99561]:'18'})[color];
@@ -554,7 +694,7 @@ class Player{
    mesh(upper,new T.SphereGeometry(.105,12,8),kit,0,-.036,-.004).scale.set(1,.5,1.02);
    limb(knee,shin,[[.60,.057],[.63,.059],[.76,.052],[1,.047]],white);
    const heel=mesh(upper,new T.SphereGeometry(.09,12,8),kit,0,.006,.047);heel.scale.set(.89,.84,.57);
-   this.legs.push({hip,knee,shoe});
+   this.legs.push({hip,knee,shoe,toe:joint(shoe,0,-.04,-.09)});
    const shoulder=joint(this.upperBody,side*.235,1.36,0),elbow=joint(shoulder,side*.065,-.23,0);
    limb(shoulder,elbow.position,[[0,.058],[.24,.078],[.58,.070],[1,.046]],skin);
    limb(shoulder,elbow.position,[[-.18,.014],[-.10,.054],[.08,.082],[.40,.079],[.54,.076],[.56,.067]],kit);
@@ -586,9 +726,13 @@ class Player{
   this.flash.visible=false;
   const shadow=mesh(this.root,new T.CircleGeometry(.35,32),new T.MeshBasicMaterial({color:0x14251c,transparent:true,opacity:.33}),0,.012,0);shadow.rotation.x=-Math.PI/2;this.contactShadow=shadow;
   this.vel=v();this.phase=0;this.target=null;
+  this.teamColor=color;
+  this.recordedBones=[this.model,this.pelvisRig,this.chest,this.upperBody,this.head,
+   ...this.legs.flatMap(l=>[l.hip,l.knee,l.shoe,l.toe]),...this.arms.flatMap(a=>[a,a.userData.elbow]),this.racket];
  }
  setAppearance(look){
   this.kitRevision=(this.kitRevision||0)+1;
+  if(this.motion)this.motion.skin.color.set(look.skin);
   this.skinMaterial.color.set(look.skin);this.hairMaterial.color.set(look.hair);
   const female=look.gender==='female';this.skirt.visible=female;
   this.head.scale.set(female?.94:1,female?1.025:1,1);
@@ -624,7 +768,7 @@ class Player{
    lock(0,.163,.104,.094,.092,.088);
   }
  }
- reset(z,x=0){this.visualYaw=this.side<0?Math.PI:0;this.servePrep=null;this.prepBlend=0;this.root.position.set(x,0,z);this.vel.set(0,0,0);this.target=null;this.phase=0;this.stroke=0;this.split=0;this.jump=0;this.lunge=0;this.pounce=0;this.pounceMode=null;this.dive=null;this.pelvisRig.rotation.x=0;this.contactTarget=null;this.footAnchors=[null,null];this.pose(0)}
+ reset(z,x=0){this.motion?.reset();this.visualYaw=this.side<0?Math.PI:0;this.servePrep=null;this.prepBlend=0;this.root.position.set(x,0,z);this.vel.set(0,0,0);this.target=null;this.phase=0;this.stroke=0;this.split=0;this.jump=0;this.lunge=0;this.pounce=0;this.pounceMode=null;this.dive=null;this.pelvisRig.rotation.x=0;this.contactTarget=null;this.footAnchors=[null,null];this.pose(0)}
  // 低而前方、或需大幅伸展的球以弓箭步上前（持拍腳在前）。
  lowFront(point){const d=point.clone().sub(this.root.position),forward=-d.z*this.side;return point.y<1.15&&(forward>.35||Math.hypot(d.x,d.z)>.72)}
  startJump(){if((this.jump||0)>0)return;this.jump=.52;this.footAnchors=[null,null]}
@@ -771,6 +915,7 @@ class Player{
     this.racket.rotation.set(T.MathUtils.lerp(-1.6,-.45,reach),0,0);
    }
   }
+  if(this.motion){this.motion.sample(dt);this.motion.posed=true}
   // 揮拍過程逐步混入 IK：引拍時權重由 0 升到接觸時的 1，隨揮再放掉；拍面連續地迎向球，不會在接觸幀瞬移。
   if(this.contactTarget&&this.stroke>0){
    const progress=1-this.stroke/dur,w=progress<CONTACT_AT?T.MathUtils.smoothstep(progress,.12,CONTACT_AT):1-T.MathUtils.smoothstep(progress,CONTACT_AT,.72);
@@ -1204,7 +1349,7 @@ class PointReplay{
   el('replaySeek').oninput=()=>{if(this.quiz){this.renderFrame(0);return}this.cursor=T.MathUtils.lerp(this.last[0].t,this.last.at(-1).t,Number(el('replaySeek').value)/1000);this.paused=true;el('replayPause').textContent='播放';this.i=0;this.snap=true;this.renderFrame(0)}}
  clear(){this.stop();this.frames=[];this.last=[];this.events=[];this.lastEvents=[];this.flights=[];this.lastFlights=[];this.landing=null;this.lastLanding=null;el('watch').disabled=true}
  begin(){this.frames=[];this.events=[];this.flights=[];this.landing=null;this.critical=null;this.retryPoint=null;this.tacticalResult=null;this.clock=0;this.next=0;el('watch').disabled=true}
- nodes(p){return [p.model,p.pelvisRig,p.chest,...p.legs.flatMap(l=>[l.hip,l.knee,l.shoe]),...p.arms.flatMap(a=>[a,a.userData.elbow]),p.racket,p.head]}
+ nodes(p){return p.recordedBones}
  take(){const m=this.g.match,b=m.ball.model;return {t:this.clock,players:m.teams.flat().map(p=>{const nodes=this.nodes(p),data=new Float32Array(nodes.length*NODE_FLOATS);nodes.forEach((n,j)=>{n.position.toArray(data,j*NODE_FLOATS);n.quaternion.toArray(data,j*NODE_FLOATS+3)});return {pos:p.root.position.clone(),vel:p.vel.clone(),phase:p.phase,stroke:p.stroke||0,strokeDur:p.strokeDur,soft:p.soft,shot:p.shot,backhand:p.backhand,split:p.split||0,jump:p.jump||0,lunge:p.lunge||0,data}}),ball:b.position.clone(),spin:b.quaternion.clone(),visible:b.visible,goal:m.routeGoal?.clone()||null,role:m.label||'',receive:m.receiving===0&&m.receiver===this.g.player}}
  mark(p,kind,speed){this.events.push({t:this.clock,kind,speed:speed*3.6,pos:this.g.match.ball.model.position.clone(),side:p.side,label:shotLabel(kind,this.g.match.ball.model.position.z)});this.sample(0,true)}
  flight(ball){this.flights.push({t0:this.clock-ball.t*ball.duration/ball.speedScale,rec:ball.snapshot(),speedScale:ball.speedScale})}
@@ -1570,6 +1715,12 @@ class SimulatorEngine{
    }
   }
   this.visualTime=now;
+  if(!replay.playing){
+   for(const team of this.match.teams)for(const p of team){
+    if(p.motion&&!p.motion.posed&&p.root.visible&&p.vel.lengthSq()<.001&&!p.stroke&&!p.jump&&!p.pounce&&!p.dive)p.motion.sample(dt);
+    if(p.motion)p.motion.posed=false;
+   }
+  }
   if(!this.replay.playing){
    const blend=1-Math.exp(-10*Math.max(0,dt));
    for(const player of this.match.teams.flat()){
@@ -1822,6 +1973,7 @@ class SimulatorEngine{
  }
 }
 const game=new SimulatorEngine();
+game.motionReady=loadMotionPlayers(game);
 if(new URLSearchParams(location.search).has('debug'))window.__game=game; // 僅供自動化測試
 if(window.isSecureContext&&'serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(console.warn);
 }catch(err){console.error(err);el('error').textContent=err?.message==='file-protocol'?'請勿直接雙擊 HTML 開啟：在專案資料夾執行 npm run serve（或 python -m http.server 8000 -d public），再開啟 http://localhost:8000/。':'無法開啟球場。請確認瀏覽器支援 WebGL 2，並重新整理。'}

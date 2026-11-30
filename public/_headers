@@ -20,3 +20,8 @@
 
 /assets/*
   Cache-Control: public, max-age=604800
+
+# 球員模型與動作會隨版本更新，每次重新驗證（! 先移除上面 /assets/* 的 7 天快取）
+/assets/models/*
+  ! Cache-Control
+  Cache-Control: no-cache

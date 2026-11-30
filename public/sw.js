@@ -3,7 +3,7 @@
 const prefix = 'shuttle-club-' + self.registration.scope + '-';
 const cacheName = prefix + 'v11';
 const scopeUrl = self.registration.scope;
-const core = ['./', 'game.webmanifest', 'assets/icon-192.png', 'assets/icon-512.png', 'assets/three.module.min.js', 'assets/OrbitControls.js', 'assets/LICENSE', 'src/physics.js', 'src/rules.js', 'src/replay-director.js'];
+const core = ['./', 'game.webmanifest', 'assets/icon-192.png', 'assets/icon-512.png', 'assets/three.module.min.js', 'assets/OrbitControls.js', 'assets/loaders/GLTFLoader.js', 'assets/utils/SkeletonUtils.js', 'assets/utils/BufferGeometryUtils.js', 'assets/models/player.glb', 'assets/LICENSE', 'src/physics.js', 'src/rules.js', 'src/replay-director.js'];
 
 // 轉址過的回應不能拿來回應頁面導覽，重新包成一般回應再存。
 async function plain(response) {

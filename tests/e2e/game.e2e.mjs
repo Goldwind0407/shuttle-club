@@ -30,6 +30,34 @@ async function withPage(name, opts, fn) {
   } finally { page.close(); }
 }
 
+test('動捕：四位球員骨架獨立，跑步原地播放，回放還原腿與腳趾', { timeout: 60000 }, () => withPage('mocap', {}, async page => {
+  const result = await page.eval(async () => {
+    const g = __game, player = g.player;
+    if (!await g.motionReady) throw Error('測試必須載入實際 GLB');
+    const rigs = g.match.roster.flat().map(p => p.motion.mixer.getRoot());
+    const origin = player.root.position.clone(), motion = player.motion;
+    player.vel.set(0, 0, -motion.runSpeed);
+    for (let i = 0; i < 30; i++) player.pose(1 / 120);
+    const rate = motion.actions.get('run').timeScale, frame = g.replay.take();
+    const joints = [player.legs[0].hip, player.legs[1].toe];
+    const saved = joints.map(joint => joint.quaternion.clone());
+    for (let i = 0; i < 16; i++) player.pose(1 / 120);
+    const moving = joints.some((joint, i) => joint.quaternion.angleTo(saved[i]) > .01);
+    g.replay.show(frame, frame, 0);
+    return {
+      clips: Array.from(motion.actions.keys()).sort(), rate, moving,
+      clones: new Set(rigs.map(rig => rig.getObjectByName('LHip'))).size,
+      displacement: origin.distanceTo(player.root.position),
+      restored: joints.every((joint, i) => Math.abs(joint.quaternion.dot(saved[i])) > .99999)
+    };
+  });
+  assert.deepEqual(result.clips, ['idle', 'lunge', 'ready', 'run', 'split-step']);
+  assert.equal(result.clones, 4);
+  assert.equal(result.displacement, 0);
+  assert.equal(result.rate, 1);
+  assert.ok(result.moving && result.restored);
+}));
+
 test('載入：沒有錯誤訊息，雙指縮放已鎖定', { timeout: 60000 }, () => withPage('boot', {}, async page => {
   const r = await page.eval(() => ({ error: document.getElementById('error').textContent, viewport: document.querySelector('meta[name=viewport]').content, state: __game.state }));
   assert.equal(r.error, '');
