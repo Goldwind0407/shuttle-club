@@ -500,3 +500,31 @@ test('能力成長：結算卡顯示本場能力、存成紀錄、復盤顯示�
   assert.ok(r.practice, '站著不動時應找出弱點：' + JSON.stringify(r.abilities));
   assert.ok(r.state === 'out' || r.state === 'lesson', '「練弱點」開啟六點步法或課程：' + JSON.stringify([r.state, r.tab, r.practice]));
 }));
+
+test('平行時空復盤：失分後回到關鍵一拍，顯示站位地圖、對手所有選擇、我方出球比較，並能從那一刻重打', { timeout: 120000 }, () => withPage('parallel', {}, async page => {
+  const r = await page.eval(async () => {
+    const s = ms => new Promise(r => setTimeout(r, ms)), g = __game, m = g.match, $ = id => document.getElementById(id);
+    $('autoReplay').value = 'off'; $('match').click(); await s(200); $('coachSkip').click();
+    const t0 = performance.now();
+    // 等到一分「對手打進來得分」（不是失誤）
+    while (performance.now() - t0 < 90000) {
+      if (m.ready && m.server === 0 && (m.single || m.serverPlayer === g.player)) m.input(false);
+      const rp = g.replay, L = rp.lastLanding, e = rp.lastEvents?.at(-1);
+      if (m.ready && L && e && e.side !== g.player.side && L.call.in && !L.call.net && rp.lastEvents.length >= 2) break;
+      await s(40);
+    }
+    g.replay.play(); await s(300); $('replayParallel').click(); await s(300);
+    const shot = { text: document.querySelector('.pv-text')?.textContent, cells: g.parallelView.cells.count, visible: g.parallelView.group.visible };
+    document.querySelector('[data-pv=all]').click(); await s(300);
+    const all = document.querySelector('.pv-text')?.textContent;
+    document.querySelector('[data-pv=mine]').click(); await s(300);
+    const mine = document.querySelector('.pv-text')?.textContent;
+    document.querySelector('[data-pv=retry]').click(); await s(500);
+    return { shot, all, mine, after: { replaying: !!g.replay.playing, state: g.state, ready: m.ready, groupVisible: g.parallelView.group.visible } };
+  });
+  assert.ok(r.shot.visible && r.shot.cells > 100, '顯示站位地圖：' + JSON.stringify(r.shot));
+  assert.match(r.shot.text, /青色區域|來得及|慢了/);
+  assert.match(r.all, /對手從那一點還能打 \d+ 種球/);
+  assert.ok(/對手/.test(r.mine), '我方出球比較：' + r.mine);
+  assert.ok(!r.after.replaying && r.after.state === 'rally' && !r.after.groupVisible, '從這一刻重打：離開回放回到比賽：' + JSON.stringify(r.after));
+}));
