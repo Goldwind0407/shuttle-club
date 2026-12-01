@@ -510,11 +510,12 @@ function mergeMotionBody(scene,mergeGeometries){
  for(const part of parts.slice(1))part.removeFromParent();
  for(const g of geometries)g.dispose();
 }
-const strokeClips=['overhead-clear','overhead-smash','overhead-drop','lift-fh','lift-bh','net-fh','net-bh','serve-high','serve-low'];
+const strokeClips=['overhead-clear','overhead-smash','overhead-drop','lift-fh','lift-bh','net-fh','net-bh','serve-high','serve-low','net-kill','dive'];
 function selectStrokeClip(kind,height,z,backhand){
  const hand=backhand?'bh':'fh';
  if(kind==='highServe')return 'serve-high';
  if(kind==='lowServe')return 'serve-low';
+ if(kind==='kill')return 'net-kill';
  if(kind==='drop'&&Math.abs(z)<=3)return 'net-'+hand;
  if(!['clear','smash','drop'].includes(kind))return null;
  // Side drives use the nearer of the overhead and underhand contact heights.
@@ -546,16 +547,18 @@ class MotionPlayer{
    }
   }
   for(const {clip,marker} of optional){
-   const tracks=[];
+   const tracks=[],pelvis={};
    for(const track of clip.tracks){
     const [name,property]=track.name.split('.');
+    if(name==='Pelvis'&&property==='quaternion')pelvis.rot=track.createInterpolant();
+    if(name==='Pelvis'&&property==='position')pelvis.pos=track.createInterpolant();
     const node=name==='RHand'?player.racket:targets[name];
     if(node&&property==='quaternion'&&name!=='Pelvis'&&name!=='Shirt'){
      tracks.push({name,node,curve:track.createInterpolant(),leg:/^[LR](Hip|Knee|Foot|Toe)$/.test(name)});
     }
    }
    if(['RArm','RElbow','RHand'].every(name=>tracks.some(t=>t.name===name)))
-    this.strokeClips.set(clip.name,{clip,marker,tracks,time:0});
+    this.strokeClips.set(clip.name,{clip,marker,tracks,time:0,pelvis:pelvis.rot&&pelvis.pos?pelvis:null});
   }
   this.hips=rig.getObjectByName('Pelvis');this.chest=rig.getObjectByName('Chest');
   const surfaces=[];rig.traverse(o=>{if(o.isSkinnedMesh)surfaces.push(o)});
@@ -632,27 +635,67 @@ class MotionPlayer{
    this.strokeSample=null;
   }
  }
- sampleStroke(sample,speed){
+ sampleStroke(sample,speed,legWeight=null){
   const p=this.player;
   this.strokeSample=sample;this.headBase.copy(p.head.quaternion);
   const elapsed=p.strokeDur-p.stroke;
   const weight=T.MathUtils.smoothstep(Math.min(elapsed,p.stroke),0,.06);
   sample.time=captureTime(1-p.stroke/p.strokeDur,sample.clip.duration,sample.marker);
-  const scissors=speed<.3&&sample.clip.name.startsWith('overhead-');
+  const legs=legWeight??(speed<.3&&sample.clip.name.startsWith('overhead-')?.5:0);
   for(const {name,node,curve,leg} of sample.tracks){
-   if(leg&&!scissors)continue;
+   if(leg&&!legs)continue;
    this.rotation.fromArray(curve.evaluate(sample.time));
    if(name==='RHand')this.rotation.multiply(this.grip);
-   node.quaternion.slerp(this.rotation,leg?weight*.5:weight);
+   node.quaternion.slerp(this.rotation,leg?weight*legs:weight);
    if(name==='UpperBody')node.position.copy(this.upperRest).applyQuaternion(node.quaternion);
   }
+ }
+ // 飛撲：遊戲時間軸對應到實拍片段（前傾→出拍最遠→趴地→撐起），骨盆的旋轉與高度也用實拍，
+ // 讓身體像真人一樣朝持拍側倒下；滑行距離、方向與時間仍由遊戲決定。
+ sampleDive(sample){
+  const p=this.player,D=p.dive,t=D.t,m=sample.marker,S=T.MathUtils.smoothstep;
+  // 有實拍飛撲時，遊戲的起身不再跪地，直接站起；實拍的低姿防守在最後 0.2 秒平順地站直。
+  const keys=[[0,0],[.30,m.reachFrame],[.45,m.landFrame],[.80,m.riseFrame],[1.35,m.endFrame]];
+  let frame=m.endFrame;
+  for(let i=1;i<keys.length;i++)if(t<keys[i][0]){const [t0,f0]=keys[i-1],[t1,f1]=keys[i];frame=f0+(f1-f0)*(t-t0)/(t1-t0);break}
+  const time=Math.min(sample.clip.duration,frame/m.fps),weight=S(t,0,.06)*(1-S(t,1.35,1.55));
+  this.strokeSample=sample;this.headBase.copy(p.head.quaternion);sample.time=time;
+  for(const {name,node,curve} of sample.tracks){
+   this.rotation.fromArray(curve.evaluate(time));
+   if(name==='RHand')this.rotation.multiply(this.grip);
+   node.quaternion.slerp(this.rotation,weight);
+   if(name==='UpperBody')node.position.copy(this.upperRest).applyQuaternion(node.quaternion);
+  }
+  // 骨盆：實拍方向再轉到飛撲方向；遊戲骨盆的轉軸在腳下，所以要平移，讓髖部中心落在實拍高度。
+  // 遊戲每幀只重設 x、y 旋轉；z（側傾）要先清掉，否則上一幀的實拍側傾會殘留，淡出時身體會翻倒。
+  p.pelvisRig.rotation.z=0;
+  this.rotation.fromArray(sample.pelvis.rot.evaluate(time)).premultiply(this.turn.setFromAxisAngle(_up,D.yaw-p.model.rotation.y));
+  p.pelvisRig.quaternion.slerp(this.rotation,weight);
+  const height=sample.pelvis.pos.evaluate(time)[1];
+  this.pivot??=v();this.pivot.set(0,.83,0).applyQuaternion(p.pelvisRig.quaternion);
+  p.pelvisRig.position.set(-this.pivot.x*weight,(height-this.pivot.y)*weight,-this.pivot.z*weight);
+  p.model.position.y*=1-weight;
+  // 落地檢查：實拍與遊戲姿勢交接時，腳或手可能低於地面，整個人往上抬回地面。
+  p.root.updateMatrixWorld(true);this.pivot??=v();let low=Infinity;
+  for(const n of [p.head,...p.legs.flatMap(l=>[l.knee,l.shoe]),...p.arms.map(a=>a.userData.elbow)])low=Math.min(low,n.getWorldPosition(this.pivot).y);
+  if(low<.03)p.pelvisRig.position.y+=.03-low;
+  this.diveShown=true;
  }
  sample(dt){
   const p=this.player,speed=p.vel.length();
   this.releaseStroke();
+  if(this.diveShown&&!p.dive){
+   // 飛撲結束：清掉實拍骨盆留下的側傾與位移（遊戲每幀只重設 y 軸旋轉）
+   this.diveShown=false;p.pelvisRig.rotation.x=p.pelvisRig.rotation.z=0;p.pelvisRig.position.set(0,0,0);
+  }
   if(p.dive||p.pounce>0||p.jump>0){
    this.blend=0;p.pelvisRig.position.y=0;
    for(const {toe} of p.legs)toe.quaternion.identity();
+   // 位移、跳起高度與時間仍由遊戲控制（影響能不能救到球），姿勢改用實拍。
+   const dive=p.dive&&this.strokeClips.get('dive');
+   if(dive?.pelvis){this.sampleDive(dive);return}
+   const air=p.stroke&&(p.shot==='kill'||p.shot==='smash')&&this.strokeClips.get(p.shot==='kill'?'net-kill':'overhead-smash');
+   if(air)this.sampleStroke(air,0,1);
    return;
   }
   const active=this.game.state==='rally'||this.game.state==='lesson'||p.servePrep;
@@ -1063,7 +1106,7 @@ class Player{
   if(this.dive){const D=this.dive;D.t+=dt;const t=D.t,S=T.MathUtils.smoothstep;
    if(t>=1.55){this.dive=null;this.pelvisRig.rotation.x=0}
    else{
-    const pitch=1.42*S(t,0,.3)*(1-S(t,.85,1.45)),air=t<.42?Math.sin(Math.PI*t/.42):0,lie=S(t,.3,.45)*(1-S(t,.85,1.25)),kneel=Math.sin(Math.PI*S(t,.85,1.55)),reach=1-S(t,.7,1.0);
+    const pitch=1.42*S(t,0,.3)*(1-S(t,.85,1.45)),air=t<.42?Math.sin(Math.PI*t/.42):0,lie=S(t,.3,.45)*(1-S(t,.85,1.25)),kneel=this.motion?.strokeClips.has('dive')?0:Math.sin(Math.PI*S(t,.85,1.55)),reach=1-S(t,.7,1.0);
     this.visualYaw=D.yaw;this.pelvisRig.rotation.order='YXZ';this.pelvisRig.rotation.y=D.yaw-this.model.rotation.y;this.pelvisRig.rotation.x=-pitch;
     this.model.position.y=-.095*(1-pitch/1.42)+.32*air+.12*lie-.3*kneel;
     this.chest.rotation.set(-.08*lie,0,0);

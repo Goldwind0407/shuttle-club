@@ -19,6 +19,13 @@ const CLIPS = [
   { name: 'lift-bh', frames: range(1972, 2004), contact: 1989, heading: 'velocity', taps: 3, source: 'YouTube -n19e7Juab4 (Sikana: How to Hit an Underhand Backhand Clear)' },
   { name: 'net-bh', frames: range(2914, 2946), contact: 2930, heading: 'reach', taps: 3, source: 'YouTube oMpT-Tpp09c (BWF Shuttle Time: Backhand net shot)' },
   { name: 'serve-high', frames: [...range(92, 111), ...range(181, 200)], contact: 111, heading: -135, taps: 3, source: 'YouTube TeMLHlEOxNA (Forehand Service Technique; freeze-frame 112-180 removed)' },
+  // 第三期：撲球（揮拍片段，腿也用實拍）、飛撲（全身：關節相對骨盆，另輸出骨盆旋轉與臀部高度）
+  { name: 'net-kill', frames: range(1172, 1206), contact: 1188, heading: 'reach', taps: 3, source: 'YouTube iYfTUBv82Xg (Sikana: How to Hit a Forehand Net Kill)' },
+  // 11013–11035 鏡頭推近、追蹤不穩，跳過（中間以內插銜接）；11036 之後已站回準備姿勢
+  { name: 'dive', frames: [...range(10844, 11012), ...range(11036, 11066)].filter(f => f % 2 === 0), contact: 10896, heading: 'reach', taps: 3, full: true,
+    // 飛撲時間軸的分段點（影格）：出拍最遠、趴到地上、開始撐起、站回準備姿勢
+    phases: { reachFrame: 10896, landFrame: 10916, riseFrame: 10946, endFrame: 11066 },
+    source: 'YouTube 6dKBulvvLBI (Badminton Family: singles defense - forehand dive)' },
 ];
 
 const glbPath = path.join(root, 'public/assets/models/player.glb');
@@ -73,6 +80,9 @@ for (const clip of CLIPS) {
   const contactIdx = clip.frames.indexOf(clip.contact);
   const theta = headingOf(poses[contactIdx], clip.heading, contactIdx, poses), yaw = Q().setFromAxisAngle(up, theta);
   const tracks = {}; let maxLean = 0, clamped = 0;
+  // 全身模式：腿長換算成遊戲模型（大腿 0.40＋小腿 0.35 m），臀部高度依此縮放
+  const legLen = poses.reduce((s, p) => s + (p[23].distanceTo(p[25]) + p[25].distanceTo(p[27]) + p[24].distanceTo(p[26]) + p[26].distanceTo(p[28])) / 2, 0) / poses.length;
+  const scale = .75 / legLen, hips = [];
   for (const src of poses) {
     const p = src.map(v => v.clone().applyQuaternion(yaw));
     const globals = {}, add = (n, q) => (globals[n] = q);
@@ -82,9 +92,15 @@ for (const clip of CLIPS) {
     const side = span.clone().setY(0).normalize(), forward = up.clone().cross(side);
     const lean = Math.atan2(torso.dot(forward), torso.y) * 180 / Math.PI;
     maxLean = Math.max(maxLean, lean);
-    if (lean > 45) { torso.applyAxisAngle(side, (lean - 45) * Math.PI / 180); clamped++; }
+    if (!clip.full && lean > 45) { torso.applyAxisAngle(side, (lean - 45) * Math.PI / 180); clamped++; }
     const body = frame(span, torso);
-    add('Chest', Q().slerp(body, .62)); add('UpperBody', body);
+    if (clip.full) {
+      // 骨盆：兩髖連線＋軀幹方向；胸口取骨盆到上身之間 62% 的轉動。臀部高度＝最低關鍵點到髖中心的距離（換算到模型尺寸）＋關節厚度。
+      const pelvis = add('Pelvis', frame(dir(p[23], p[24]), torso)), hipMid = mid(p[23], p[24]);
+      add('Chest', pelvis.clone().multiply(Q().slerp(pelvis.clone().invert().multiply(body), .62)));
+      hips.push((hipMid.y - Math.min(...p.map(v => v.y))) * scale + .04);
+    } else add('Chest', Q().slerp(body, .62));
+    add('UpperBody', body);
     add('Head', frame(dir(p[7], p[8]), dir(mid(p[9], p[10]), mid(p[2], p[5]))));
     for (const [i, s] of ['L', 'R'].entries()) {
       const sgn = i ? 1 : -1, aim = (rest, a, c) => Q().setFromUnitVectors(rest.normalize(), dir(p[a], p[c]));
@@ -93,18 +109,28 @@ for (const clip of CLIPS) {
       if (i) add('RHand', frame(dir(p[18], p[20]), dir(p[16], mid(p[18], p[20])).negate()));
     }
     for (const [bone, world] of Object.entries(globals)) {
-      const parent = bone === 'Head' || bone.endsWith('Arm') ? 'UpperBody' : bone === 'UpperBody' ? 'Chest' : bone.endsWith('Elbow') ? bone[0] + 'Arm' : bone.endsWith('Knee') ? bone[0] + 'Hip' : bone.endsWith('Foot') ? bone[0] + 'Knee' : bone === 'RHand' ? 'RElbow' : null;
+      const parent = bone === 'Head' || bone.endsWith('Arm') ? 'UpperBody' : bone === 'UpperBody' ? 'Chest' : bone.endsWith('Elbow') ? bone[0] + 'Arm' : bone.endsWith('Knee') ? bone[0] + 'Hip' : bone.endsWith('Foot') ? bone[0] + 'Knee' : bone === 'RHand' ? 'RElbow'
+        : clip.full && (bone === 'Chest' || bone.endsWith('Hip')) ? 'Pelvis' : null;
       const q = (globals[parent] || Q()).clone().invert().multiply(world), arr = (tracks[bone] ??= []);
       if (arr.length && q.dot(Q().fromArray(arr, arr.length - 4)) < 0) q.set(-q.x, -q.y, -q.z, -q.w);
       arr.push(...q.toArray());
     }
   }
-  const times = clip.frames.map((_, i) => i / data.fps), input = acc(times, 1, true);
-  const anim = { name: clip.name, extras: { source: clip.source, firstFrame: clip.frames[0], lastFrame: clip.frames.at(-1), fps: data.fps, contactFrame: contactIdx, nonCommercial: true }, samplers: [], channels: [] };
+  // 隔幀取樣時，片段的影格率要跟著換算
+  const fps = data.fps / (clip.frames.length > 1 && clip.frames[1] - clip.frames[0] > 1 ? clip.frames[1] - clip.frames[0] : 1);
+  const times = clip.frames.map((_, i) => i / fps), input = acc(times, 1, true);
+  const phases = Object.fromEntries(Object.entries(clip.phases || {}).map(([k, f]) => { const i = clip.frames.indexOf(f); if (i < 0) throw Error(`${clip.name} 的 ${k} 不在影格內`); return [k, i]; }));
+  const anim = { name: clip.name, extras: { source: clip.source, firstFrame: clip.frames[0], lastFrame: clip.frames.at(-1), fps, contactFrame: contactIdx, ...phases, nonCommercial: true }, samplers: [], channels: [] };
+  const node = bone => { const i = j.nodes.findIndex(n => n.name === bone); if (i < 0) throw Error('GLB 沒有骨骼 ' + bone); return i; };
   for (const [bone, values] of Object.entries(tracks)) {
-    const node = j.nodes.findIndex(n => n.name === bone); if (node < 0) throw Error('GLB 沒有骨骼 ' + bone);
     const sampler = anim.samplers.push({ input, output: acc(values, 4), interpolation: 'LINEAR' }) - 1;
-    anim.channels.push({ sampler, target: { node, path: 'rotation' } });
+    anim.channels.push({ sampler, target: { node: node(bone), path: 'rotation' } });
+  }
+  if (clip.full) {
+    const smooth = hips.map((_, i) => (hips[Math.max(0, i - 1)] + 2 * hips[i] + hips[Math.min(hips.length - 1, i + 1)]) / 4);
+    const sampler = anim.samplers.push({ input, output: acc(smooth.flatMap(y => [0, y, 0]), 3), interpolation: 'LINEAR' }) - 1;
+    anim.channels.push({ sampler, target: { node: node('Pelvis'), path: 'translation' } });
+    report.push(`${clip.name} 臀部高度 ${Math.min(...smooth).toFixed(2)}–${Math.max(...smooth).toFixed(2)} m（模型站立 0.83 m）`);
   }
   j.animations.push(anim);
   report.push(`${clip.name}: ${clip.frames.length} 幀、擊球在第 ${contactIdx} 幀、面向 ${Math.round(theta * 180 / Math.PI)}°、最大前傾 ${Math.round(maxLean)}°${clamped ? `（${clamped} 幀限制到 45°）` : ''}`);

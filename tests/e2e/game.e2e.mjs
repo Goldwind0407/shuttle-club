@@ -21,7 +21,8 @@ function strokeFixture(brokenClip) {
   const gltf = JSON.parse(model.subarray(20, end));
   const idle = gltf.animations.find(a => a.name === 'idle');
   const hand = gltf.nodes.findIndex(n => n.name === 'RHand');
-  gltf.animations = gltf.animations.filter(a => !strokes.includes(a.name));
+  // 夾具只放九種揮拍的替身片段；正式模型的撲球、飛撲片段也拿掉，測試才只檢查揮拍。
+  gltf.animations = gltf.animations.filter(a => !strokes.includes(a.name) && !['net-kill', 'dive'].includes(a.name));
   for (const [i, name] of strokes.entries()) {
     const a = structuredClone(idle);
     const elbow = a.channels.find(c => gltf.nodes[c.target.node].name === 'RElbow');
@@ -80,7 +81,7 @@ test('動捕：四位球員骨架獨立，跑步原地播放，回放還原腿�
       restored: joints.every((joint, i) => Math.abs(joint.quaternion.dot(saved[i])) > .99999)
     };
   });
-  assert.deepEqual(result.clips, ['idle', 'lift-bh', 'lift-fh', 'lunge', 'net-bh', 'net-fh', 'overhead-clear', 'overhead-drop', 'overhead-smash', 'ready', 'run', 'serve-high', 'serve-low', 'split-step']);
+  assert.deepEqual(result.clips, ['dive', 'idle', 'lift-bh', 'lift-fh', 'lunge', 'net-bh', 'net-fh', 'net-kill', 'overhead-clear', 'overhead-drop', 'overhead-smash', 'ready', 'run', 'serve-high', 'serve-low', 'split-step']);
   assert.equal(result.clones, 4);
   assert.equal(result.displacement, 0);
   assert.equal(result.rate, 1);
@@ -192,11 +193,13 @@ test('載入：沒有錯誤訊息，雙指縮放已鎖定', { timeout: 60000 }, 
   assert.equal(r.state, 'free');
 }));
 
-test('比賽：純跑位打完數分，慢動作回放有軌跡與落點', { timeout: 120000 }, () => withPage('match', {}, async page => {
+test('比賽：打完數分，慢動作回放有軌跡與落點', { timeout: 120000 }, () => withPage('match', {}, async page => {
   const r = await page.eval(async () => {
     const sleep = ms => new Promise(r => setTimeout(r, ms)), g = __game;
     document.getElementById('pointsTarget').value = '5';
-    document.getElementById('footworkOnly').checked = true;
+    // 不開「純跑位」：純跑位會自動回每一球，一分常打幾十拍、時間不固定。本測試只檢查比賽流程與回放，
+    // 讓測試玩家不回球，每分幾拍內結束；擊球與 IK 由電腦球員的揮拍檢查。
+    document.getElementById('footworkOnly').checked = false;
     document.getElementById('autoReplay').value = 'all';
     document.getElementById('match').click();
     const out = { replays: 0, frames: 0, landing: false, ik: false, stem: false };
@@ -371,4 +374,34 @@ test('揮拍連續：各球種整段揮拍中，持拍手每幀轉動 ≤ 0.65 r
     return out;
   });
   for (const [name, max] of Object.entries(r)) assert.ok(max <= .65, `${name}：持拍手單幀轉動 ${max} rad`);
+}));
+
+test('第三期：飛撲、撲球、跳殺使用實拍；飛撲側倒不穿地，結束後骨盆回正', { timeout: 60000 }, () => withPage('phase3', {}, async page => {
+  const r = await page.eval(async () => {
+    const g = __game; await g.motionReady; g.renderer.setAnimationLoop(null);
+    const p = g.player, V = p.root.position.constructor, step = n => { for (let k = 0; k < n; k++) p.update(1 / 120, new Set()); };
+    const tiltOf = () => { const up = new V(0, 1, 0).applyQuaternion(p.pelvisRig.getWorldQuaternion(p.pelvisRig.quaternion.clone())); return Math.acos(Math.min(1, up.y)); };
+    const lowest = () => Math.min(...[p.head, ...p.legs.map(l => l.shoe), ...p.arms.map(a => a.userData.elbow), p.racket].map(n => n.getWorldPosition(new V()).y));
+    // 飛撲
+    p.reset(4, -.8); step(20);
+    const target = p.root.position.clone().add(new V(2, 0, 0)); p.swing('save', new V(target.x, .25, target.z)); p.startDive(target);
+    let tilt = 0, floor = 9, clip = null;
+    while (p.dive) { step(2); tilt = Math.max(tilt, tiltOf()); floor = Math.min(floor, lowest()); clip ||= p.motion.strokeSample?.clip.name; }
+    step(30);
+    const after = { tilt: tiltOf(), offset: Math.hypot(p.pelvisRig.position.x, p.pelvisRig.position.z) };
+    // 撲球
+    p.reset(1.3, 0); step(20); const ball = new V(.25, 1.95, .55); p.swing('kill', ball); p.startPounce(ball, 'kill');
+    const hip = p.legs[0].hip.quaternion.clone(); step(Math.round(p.strokeDur * 120 * .43));
+    const kill = { clip: p.motion.strokeSample?.clip.name, legsMoved: p.legs[0].hip.quaternion.angleTo(hip) > .05 };
+    // 跳殺
+    p.reset(3.6, 0); step(20); p.startJump(); step(10); p.swing('smash', new V(.25, 3, 3.2)); step(12);
+    const jump = { clip: p.motion.strokeSample?.clip.name, airborne: p.jump > 0 };
+    return { dive: { clip, tilt, floor, after }, kill, jump };
+  });
+  assert.equal(r.dive.clip, 'dive');
+  assert.ok(r.dive.tilt > 1.0, '飛撲身體傾倒超過 57°：' + r.dive.tilt.toFixed(2));
+  assert.ok(r.dive.floor > -.02, '飛撲時關節不可穿入地面：' + r.dive.floor.toFixed(3));
+  assert.ok(r.dive.after.tilt < .05 && r.dive.after.offset < .01, '飛撲結束後骨盆回正：' + JSON.stringify(r.dive.after));
+  assert.equal(r.kill.clip, 'net-kill'); assert.ok(r.kill.legsMoved, '撲球時腿也用實拍');
+  assert.equal(r.jump.clip, 'overhead-smash'); assert.ok(r.jump.airborne);
 }));
