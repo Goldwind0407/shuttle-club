@@ -322,3 +322,23 @@ test('時機回饋：太早按顯示「太早」，球到再按顯示準／早�
   assert.match(r.titles[0] || '', /^太早/, '第一下應提示太早，實際：' + JSON.stringify(r.titles));
   assert.match(r.titles[1] || '', /^(準|早|晚)/, '第二下應提示時機，實際：' + JSON.stringify(r.titles));
 }));
+
+test('揮拍連續：各球種整段揮拍中，持拍手每幀轉動 ≤ 0.65 rad（不可單幀翻轉）', { timeout: 60000 }, () => withPage('stroke-continuity', {}, async page => {
+  const r = await page.eval(async () => {
+    const g = __game; await g.motionReady; g.renderer.setAnimationLoop(null);
+    const p = g.player, V = p.root.position.constructor, out = {};
+    for (const [name, kind, c, z] of [['放網', 'drop', [.45, .95, 1.0], 2.2], ['挑高', 'clear', [.5, .55, 1.6], 2.2], ['高遠', 'clear', [.3, 2.5, 3.6], 3.6], ['殺球', 'smash', [.2, 2.6, 3.4], 3.6], ['吊球', 'drop', [-.3, 2.4, 3.5], 3.6]]) {
+      p.reset(z, 0); for (let i = 0; i < 30; i++) p.update(1 / 120, new Set());
+      p.swing(kind, new V(...c));
+      const joints = [p.arms[1], p.arms[1].userData.elbow, p.racket], prev = joints.map(j => j.quaternion.clone());
+      let max = 0;
+      for (let i = 0; i < Math.round(p.strokeDur * 120) + 12; i++) {
+        p.update(1 / 120, new Set());
+        joints.forEach((j, k) => { max = Math.max(max, j.quaternion.angleTo(prev[k])); prev[k].copy(j.quaternion); });
+      }
+      out[name] = +max.toFixed(3);
+    }
+    return out;
+  });
+  for (const [name, max] of Object.entries(r)) assert.ok(max <= .65, `${name}：持拍手單幀轉動 ${max} rad`);
+}));
