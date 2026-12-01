@@ -29,9 +29,12 @@ export function directorShot(cursor, events, landT = null) {
   return 'broadcast';
 }
 
-/** 精彩球：6 拍以上、殺球／撲球直接得分、或擦網球。 */
+/**
+ * 精彩球（自動回放用）：擦網球、12 拍以上的長回合、或殺球／撲球直接得分（不含發球後第一拍就結束的短球）。
+ * 原本 6 拍以上就播，幾乎每分都被打斷。
+ */
 export function isHighlight({ hits = 0, lastKind = '', fault = false, cord = false }) {
-  return hits >= 6 || (!fault && (lastKind === 'smash' || lastKind === 'kill')) || cord;
+  return cord || hits >= 12 || (!fault && hits >= 3 && (lastKind === 'smash' || lastKind === 'kill'));
 }
 
 /** 自動回放從倒數第三拍前 0.6 秒開始，短回合則從頭播放。 */

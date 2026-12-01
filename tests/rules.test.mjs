@@ -52,7 +52,11 @@ test('導播鏡頭：關鍵擊球特寫、落地鷹眼、其餘主轉播', () =>
   assert.equal(directorShot(.2, events, 4), 'broadcast');
   assert.equal(directorShot(2.4, events, 4), 'close');
   assert.equal(directorShot(3.8, events, 4), 'landing');
-  assert.equal(isHighlight({ hits: 2, lastKind: 'smash' }), true);
-  assert.equal(isHighlight({ hits: 2, lastKind: 'clear' }), false);
+  assert.equal(isHighlight({ hits: 4, lastKind: 'smash' }), true);
+  assert.equal(isHighlight({ hits: 2, lastKind: 'smash' }), false, '發球後一拍就結束的短球不算');
+  assert.equal(isHighlight({ hits: 8, lastKind: 'clear' }), false);
+  assert.equal(isHighlight({ hits: 12, lastKind: 'clear' }), true);
+  assert.equal(isHighlight({ hits: 3, lastKind: 'smash', fault: true }), false);
+  assert.equal(isHighlight({ hits: 1, lastKind: 'lowServe', cord: true }), true);
   assert.equal(highlightStart([{ t: 1 }, { t: 2 }, { t: 3 }, { t: 4 }], 0), 1.4);
 });

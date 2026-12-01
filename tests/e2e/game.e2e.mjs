@@ -227,7 +227,7 @@ test('比賽：打完數分，慢動作回放有軌跡與落點', { timeout: 120
 test('手機觸控：換視角、開關選單後畫面不會卡住，搖桿可移動', { timeout: 60000 }, () => withPage('touch', { width: 844, height: 390 }, async page => {
   const frame = () => page.eval('__game.renderer.info.render.frame');
   const x0 = await page.eval('__game.player.root.position.x');
-  for (const step of ['#padView', '#padView', '#padMenu', '#resumeGame']) {
+  for (const step of ['#padView', '#padView', '#padMenu', '#padMenu']) {
     const before = await frame(); await page.tap(step); await new Promise(r => setTimeout(r, 300));
     assert.ok(await frame() > before, '點 ' + step + ' 後畫面仍在更新');
   }
@@ -404,4 +404,40 @@ test('第三期：飛撲、撲球、跳殺使用實拍；飛撲側倒不穿地�
   assert.ok(r.dive.after.tilt < .05 && r.dive.after.offset < .01, '飛撲結束後骨盆回正：' + JSON.stringify(r.dive.after));
   assert.equal(r.kill.clip, 'net-kill'); assert.ok(r.kill.legsMoved, '撲球時腿也用實拍');
   assert.equal(r.jump.clip, 'overhead-smash'); assert.ok(r.jump.airborne);
+}));
+
+test('使用者體驗：第一次比賽的操作引導、比賽速度、每分提示、結算卡', { timeout: 120000 }, () => withPage('ux', {}, async page => {
+  const r = await page.eval(async () => {
+    const sleep = ms => new Promise(r => setTimeout(r, ms)), g = __game, m = g.match, $ = id => document.getElementById(id);
+    $('pointsTarget').value = '5'; $('pointsTarget').dispatchEvent(new Event('change'));
+    $('match').click(); await sleep(300);
+    // 引導：第一次比賽出現第 1 步；移動後進到第 2 步
+    const onboard = { first: !$('coachCard').hidden && $('coachTitle').textContent };
+    g.player.target = g.player.root.position.clone().add(new g.player.root.position.constructor(1.2, 0, 0)); await sleep(900);
+    onboard.second = $('coachTitle').textContent;
+    $('coachSkip').click(); onboard.skipped = $('coachCard').hidden && /略過/.test($('toast').textContent);
+    // 比賽速度：0.5× 時球的飛行進度約為 1× 的一半
+    const rate = async sp => { $('gameSpeed').value = sp; $('gameSpeed').dispatchEvent(new Event('change')); if (m.ready) m.input(false); await sleep(250); const b = m.ball, t0 = b.t * b.duration, c0 = performance.now(); await sleep(500); return (b.t * b.duration - t0) / ((performance.now() - c0) / 1000); };
+    const speed = { normal: await rate('1'), half: await rate('0.5') }; $('gameSpeed').value = '1'; $('gameSpeed').dispatchEvent(new Event('change'));
+    // 每分提示與結算卡：測試玩家不回球，打到比賽結束
+    const infos = []; const t0 = performance.now();
+    while (g.state === 'rally' && performance.now() - t0 < 60000) {
+      if (g.replay.playing) $('replayExit').click();
+      if (m.ready && m.server === 0 && (m.single || m.serverPlayer === g.player)) m.input(false);
+      const info = $('matchInfo').textContent; if (info && infos.at(-1) !== info) infos.push(info);
+      await sleep(60);
+    }
+    const card = { shown: !$('resultCard').hidden, title: $('rcTitle').textContent, score: $('rcScore').textContent, rows: $('rcStats').children.length, replayAuto: !!g.replay.playing };
+    $('rcAgain').click(); await sleep(300);
+    card.again = g.state === 'rally' && $('resultCard').hidden;
+    return { onboard, speed, infos, card };
+  });
+  assert.equal(r.onboard.first, '① 移動');
+  assert.equal(r.onboard.second, '② 發球', '移動後進到第 2 步');
+  assert.ok(r.onboard.skipped, '略過教學會收起並提示可在選單重看');
+  assert.ok(Math.abs(r.speed.half / r.speed.normal - .5) < .12, '0.5× 時球速約為一半：' + JSON.stringify(r.speed));
+  assert.ok(r.infos.every(t => !/點發球繼續/.test(t)), '不再出現與自動發球矛盾的「點發球繼續」');
+  assert.ok(r.card.shown && /獲勝/.test(r.card.title) && /\d+ : \d+/.test(r.card.score) && r.card.rows >= 4, '比賽結束顯示結算卡：' + JSON.stringify(r.card));
+  assert.equal(r.card.replayAuto, false, '比賽結束不再強制自動回放');
+  assert.ok(r.card.again, '「再打一場」開始新的一場並收起結算卡');
 }));
