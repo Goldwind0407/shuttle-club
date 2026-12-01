@@ -4,7 +4,7 @@ const prefix = 'shuttle-club-' + self.registration.scope + '-';
 const cacheName = prefix + 'v11';
 const scopeUrl = self.registration.scope;
 const core = ['./', 'game.webmanifest', 'assets/icon-192.png', 'assets/icon-512.png', 'assets/three.module.min.js', 'assets/OrbitControls.js', 'assets/loaders/GLTFLoader.js', 'assets/utils/SkeletonUtils.js', 'assets/utils/BufferGeometryUtils.js', 'assets/models/player.glb', 'assets/LICENSE', 'src/physics.js', 'src/rules.js', 'src/replay-director.js',
-  'src/game/camera.js', 'src/game/core.js', 'src/game/court.js', 'src/game/engine.js', 'src/game/lessons.js', 'src/game/main.js', 'src/game/match.js', 'src/game/onboarding.js', 'src/game/player.js', 'src/game/prefs.js', 'src/game/replay.js', 'src/game/shuttle.js', 'src/game/tactics.js'];
+  'src/game/camera.js', 'src/game/core.js', 'src/game/court.js', 'src/game/engine.js', 'src/game/growth.js', 'src/game/lessons.js', 'src/game/main.js', 'src/game/match.js', 'src/game/onboarding.js', 'src/game/player.js', 'src/game/prefs.js', 'src/game/replay.js', 'src/game/shuttle.js', 'src/game/tactics.js'];
 
 // 轉址過的回應不能拿來回應頁面導覽，重新包成一般回應再存。
 async function plain(response) {

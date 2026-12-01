@@ -13,6 +13,7 @@ import { Player, batchPlayer, setupAvatar } from './player.js';
 import { aiLevel, coach, gameSpeed, setupTraining, shotLabel, shotNames, toast, trainingPrefs } from './prefs.js';
 import { PointReplay } from './replay.js';
 import { _look } from './shuttle.js';
+import { ABILITIES, measure, record, sparkline, summary, weakest } from './growth.js';
 
 export const transitions={free:['out','rally','lesson'],lesson:['free','graduated'],graduated:['free'],rally:['free','finished'],finished:['free'],out:['back','free'],back:['out','done','free'],done:['free','out']};
 // 第一次比賽的操作引導：移動 → 發球 → 看到提示圈按揮拍 → 飛撲。做到就自動進下一步，可略過，選單可重看。
@@ -152,8 +153,8 @@ export class SimulatorEngine{
   const win=winner===0,swings=t.ok+t.early+t.late+t.miss;
   card.dataset.win=win?'yes':'no';el('rcTitle').textContent=win?'藍隊獲勝！':'紅隊獲勝';el('rcScore').textContent=m.score.join(' : ');
   const avg=s.tactics.length?Math.round(s.tactics.reduce((a,b)=>a+b,0)/s.tactics.length):null;
-  const rows=[['你的擊球',s.hits+' 次'+(swings?'（準時 '+Math.round(100*t.ok/swings)+'%）':'')],['出拍時機','準 '+t.ok+'・早 '+t.early+'・晚 '+t.late+'・揮空 '+t.miss],
-   ['沒出拍／搆不到',t.none+' 次／'+t.reach+' 次'],['最長回合',s.longest+' 拍'],...(avg!=null?[['戰術平均',avg+' 分']]:[]),...(gameSpeed()<1?[['比賽速度',gameSpeed()+'×']]:[])];
+  const rows=[['你的擊球',s.hits+' 次'+(swings?'（準時 '+Math.round(100*t.ok/swings)+'%）':'')],['出拍','準 '+t.ok+'・早 '+t.early+'・晚 '+t.late+'・揮空 '+t.miss],
+   ['最長回合',s.longest+' 拍'],...(avg!=null?[['戰術平均',avg+' 分']]:[]),...(gameSpeed()<1?[['比賽速度',gameSpeed()+'×']]:[])];
   el('rcStats').innerHTML=rows.map(([k,v])=>'<dt>'+k+'</dt><dd>'+v+'</dd>').join('');
   {const key=s.key,k=el('rcKey');k.hidden=!key;if(key)k.textContent='關鍵失分（'+key.at+'）：'+key.text}
   el('rcTip').textContent=t.reach>=Math.max(2,t.early,t.late)?'常常搆不到：對手一出拍就往落點移動，跟著地上的預測落點跑。'
@@ -161,7 +162,34 @@ export class SimulatorEngine{
    :t.early>t.late&&t.early>=2?'常常太早按：等球進入身旁、提示圈出現再出拍。'
    :t.late>=2?'常常偏晚：球開始下降就準備好，擊球點會比較高。'
    :win?'打得好！可以試試提高對手強度或加快比賽速度。':'可以在 選單 → 教學輔助 把難度調成「入門」，或把比賽速度調慢。';
+  // 能力：本場數值與「這場之前的近況」比較，再存進紀錄
+  const a=measure(s,t),before=summary(),items=ABILITIES.map(A=>({...A,value:a[A.key],prior:before.find(b=>b.key===A.key)?.now}));
+  record({t:Date.now(),format:m.single?'single':'double',win,score:m.score.slice(),speed:gameSpeed(),a});
+  // 最低分也有 85 以上就不硬找弱點
+  const low=weakest(items,'value'),weak=low&&low.value<85?low:null;
+  el('rcAbilities').innerHTML=items.filter(x=>x.value!=null).map(x=>{const d=x.prior!=null?x.value-x.prior:null;
+   return '<div class="rc-ab'+(x===weak?' weak':'')+'"><span>'+x.name+'</span><b>'+x.value+'</b>'+(d?'<em class="'+(d>0?'up':'down')+'">'+(d>0?'↑':'↓')+Math.abs(d)+'</em>':'')+(x.key==='reaction'&&a.reactionSec!=null?'<em>'+a.reactionSec.toFixed(2)+' 秒</em>':'')+'</div>'}).join('');
+  const pb=el('rcPractice');pb.hidden=!weak;if(weak){pb.textContent='練弱點：'+weak.practice.label;pb.onclick=()=>this.practice(weak)}
+  if(low&&!weak)el('rcTip').textContent='各項能力都在 85 分以上，可以試試提高對手強度或加快比賽速度。';
+  this.renderGrowth();
   card.hidden=false;
+ }
+ // 依能力開啟對應練習：步法類到六點步法，其他開對應主題的戰術課程。
+ practice(A){
+  el('resultCard').hidden=true;
+  if(A.practice.drill){document.querySelector('[data-tab=drillPanel]').click();el('train').click();toast(A.name+'：六點步法看到目標就啟動，練起步與到位速度。',3500);return}
+  this.match.training.recommend(A.practice.lesson);
+  if(A.practice.speed&&gameSpeed()===1)toast('練出拍時機時，可以先把比賽速度調到 0.75×。',3500);
+ }
+ // 選單「復盤／紀錄」的能力成長：近況、變化、最近 10 場走勢，以及最需要加強的項目。
+ renderGrowth(){
+  const list=summary(),has=list.filter(x=>x.now!=null);
+  el('growthHowList').innerHTML=ABILITIES.map(A=>'<dt>'+A.name+'</dt><dd>'+A.how+'</dd>').join('');
+  if(!has.length){el('growthReport').textContent='打完一場比賽後開始記錄。';el('growthPractice').hidden=true;return}
+  el('growthReport').innerHTML=has.map(x=>'<div class="g-row"><span>'+x.name+'</span><span class="g-bar"><i style="width:'+x.now+'%"></i></span><b>'+x.now+'</b>'
+   +'<span class="g-chg '+(x.change>0?'up':x.change<0?'down':'')+'">'+(x.change?(x.change>0?'↑':'↓')+Math.abs(x.change):'—')+'</span>'+sparkline(x.trend)+'</div>').join('')
+   +'<p class="g-note">共 '+Math.max(...has.map(x=>x.n))+' 場紀錄。'+(has.some(x=>x.change!=null)?'':'打滿 6 場後會顯示與前幾場的比較。')+'</p>';
+  const low=weakest(list,'now'),weak=low&&low.now<85?low:null,b=el('growthPractice');b.hidden=!weak;if(weak){b.textContent='最需要加強：'+weak.name+' → 開始練習（'+weak.practice.label+'）';b.onclick=()=>{this.setMenu?.(false);this.practice(weak)}}
  }
  arrived(name){this.notice=1.15;this.arrival='✓ '+name+'已到位'}
  guidance(dt){
@@ -191,7 +219,7 @@ export class SimulatorEngine{
   const btn=this.state==='rally'&&!this.match.ready?'end':'start';if(document.body.dataset.matchBtn!==btn)document.body.dataset.matchBtn=btn;
   {const sp=gameSpeed(),lab='速度 '+sp+'×',b=el('padSpeed');if(b.textContent!==lab)b.textContent=lab;b.hidden=this.tab!=='matchPanel'||this.replay.playing;b.classList.toggle('slow',sp<1)}
   el('watchHint').hidden=!el('watch').disabled;
-  {const v=el('resultCard').hidden?'':'hidden';if(el('padStatus').style.visibility!==v)el('padStatus').style.visibility=v}
+  {const open=!el('resultCard').hidden,v=open?'hidden':'';if(el('padStatus').style.visibility!==v)el('padStatus').style.visibility=v;document.body.classList.toggle('result-open',open)}
   this.onboard?.tick();
   const brief=el('mobileBrief'),inLesson=this.state==='lesson';
   // 橫屏時把課程題目、情境與本課要求放在左上角，可收合；直屏仍用球場上方的說明列。
@@ -342,7 +370,7 @@ export class SimulatorEngine{
    this.reset();this.transition('rally');this.match.start();this.onboard.maybeStart();
   };
   // 結算卡、比賽速度快速切換、移到選單裡的重置與六點標記、重看操作教學
-  el('rcAgain').onclick=()=>el('match').click();el('rcReplay').onclick=()=>this.replay.play();
+  el('rcAgain').onclick=()=>el('match').click();el('rcReplay').onclick=()=>this.replay.play();this.renderGrowth();
   el('rcMenu').onclick=()=>{el('resultCard').hidden=true;if(matchMedia('(pointer:coarse) and (orientation:landscape) and (max-height:640px)').matches)this.setMenu?.(true);else el('matchPanel').scrollIntoView({behavior:'smooth',block:'start'})};
   el('padSpeed').onclick=()=>{const order=['1','0.75','0.5'],e=el('gameSpeed');e.value=order[(order.indexOf(e.value)+1)%order.length];e.dispatchEvent(new Event('change'));toast('比賽速度 '+e.value+'×'+(e.value==='1'?'（正常）':'：球和所有球員都會放慢'),2200)};
   el('markersToggle').onchange=()=>{if((el('markers').getAttribute('aria-pressed')==='true')!==el('markersToggle').checked)el('markers').click()};

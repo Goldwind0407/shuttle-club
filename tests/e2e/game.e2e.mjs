@@ -476,3 +476,27 @@ test('戰術教練：失分時用跑動時間說明原因（沒移動、沒出�
   for (const r of reasons) assert.match(r, /\d\.\d\d 秒/, '說明要有時間數據：' + r);
   assert.ok(reasons.some(r => /幾乎沒有移動|慢了|很難救|來不及|對手失誤|失誤/.test(r)), '測試玩家站著不動，說明應點出原因：' + JSON.stringify(reasons));
 }));
+
+test('能力成長：結算卡顯示本場能力、存成紀錄、復盤顯示成長，「練弱點」開啟對應練習', { timeout: 120000 }, () => withPage('growth', {}, async page => {
+  const r = await page.eval(async () => {
+    const s = ms => new Promise(r => setTimeout(r, ms)), g = __game, m = g.match, $ = id => document.getElementById(id);
+    $('pointsTarget').value = '5'; $('pointsTarget').dispatchEvent(new Event('change'));
+    $('match').click(); await s(200); $('coachSkip').click();
+    const t0 = performance.now();
+    while (g.state === 'rally' && performance.now() - t0 < 90000) {   // 站著不動：到位率會偏低
+      if (g.replay.playing) $('replayExit').click();
+      if (m.ready && m.server === 0 && (m.single || m.serverPlayer === g.player)) m.input(false);
+      await s(50);
+    }
+    const tiles = [...document.querySelectorAll('.rc-ab')].map(e => e.textContent);
+    const saved = JSON.parse(localStorage.getItem('shuttle-v8-growth12') || '[]');
+    const report = $('growthReport').querySelectorAll('.g-row').length, practice = !$('rcPractice').hidden && $('rcPractice').textContent;
+    if (practice) $('rcPractice').click(); await s(800);
+    return { tiles, saved: saved.length, abilities: saved[0]?.a, report, practice, state: g.state, tab: g.tab };
+  });
+  assert.ok(r.tiles.length >= 2, '結算卡至少顯示兩項能力：' + JSON.stringify(r.tiles));
+  assert.equal(r.saved, 1, '存下一場紀錄');
+  assert.ok(r.report >= 2, '復盤的能力成長有列出能力');
+  assert.ok(r.practice, '站著不動時應找出弱點：' + JSON.stringify(r.abilities));
+  assert.ok(r.state === 'out' || r.state === 'lesson', '「練弱點」開啟六點步法或課程：' + JSON.stringify([r.state, r.tab, r.practice]));
+}));

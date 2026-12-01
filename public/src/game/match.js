@@ -34,7 +34,7 @@ export class BadmintonMatch{
   this.teams.forEach((team,side)=>team.forEach((player,i)=>{const active=side===server?player===this.serverPlayer:player===this.serveReceiver;const x=side===server?serviceX:-serviceX;player.reset((side?-1:1)*(active?2.65:4.6),active?x:-x)}));
  }
  get target(){return Number(el('pointsTarget').value)||21}
- start(){el('format').disabled=true;el('pointsTarget').disabled=true;this.stats={tactics:[],longest:0,hits:0};coach.resetTally();this.serve(0)}
+ start(){el('format').disabled=true;el('pointsTarget').disabled=true;this.stats={tactics:[],longest:0,hits:0,receive:[],support:[],choice:[],reaction:[],incoming:0,reached:0};this.incomingToMe=false;this.react=null;coach.resetTally();this.serve(0)}
  serve(side){
   this.formation(side);this.hits=0;this.server=side;this.ready=true;
   this.focus=null;this.routeGoal=null;this.training.reset();this.training.retrying=false;this.lastAttempt=null;this.pending=null;this.game.court.cover.visible=false;const aiServe=side===1||!this.single&&this.serverPlayer!==this.game.player;
@@ -44,6 +44,8 @@ export class BadmintonMatch{
   el('kill').disabled=el('smash').disabled=el('clear').disabled=el('drop').disabled=true;
  }
  hit(hitter,short,serve=false,kind=short?'drop':'clear'){
+  // 到位率：上一球若是飛向你，看你有沒有及時進入可擊範圍
+  if(this.stats&&this.incomingToMe){this.stats.incoming++;if(coach.first!=null)this.stats.reached++}this.incomingToMe=false;
   if(!serve&&hitter===this.game.player){coach.hit(this.ball.model.position.y);if(this.stats)this.stats.hits++}coach.reset();
   this.pending=null;if(hitter.dive&&!serve){kind='save';short=true}
   const side=hitter.side===1?0:1,other=1-side,team=this.teams[other],sign=other?-1:1;let depthSave=0;
@@ -61,7 +63,7 @@ export class BadmintonMatch{
   for(const defender of team)defender.prepare();this.delay=team[0].side<0?aiLevel().delay:.08;this.aiSwingStarted=false;this.rescueUsed=false;this.aiIntercept=candidates[0];this.dynamicClock=0;if(this.receiver!==this.game.player)this.receiver.target=candidates[0].target;this.support=null;this.lastHitter=hitter;this.lastKind=kind;
   const plan=recoveryPlan(this.teams[side],hitter,kind,this.ball);this.teams[side].forEach((p,i)=>{if(p===this.game.player)this.support=plan[i];else p.target=plan[i]});
   const cover=coveragePlan(team,this.receiver,candidates[0].target);if(cover){if(cover.mate===this.game.player)this.support=cover.cover;else cover.mate.target=cover.cover;}
-  this.routeGoal=this.receiver===this.game.player?candidates[0].target:this.support;this.focus=this.receiver===this.game.player?landing:this.support;
+  this.routeGoal=this.receiver===this.game.player?candidates[0].target:this.support;this.incomingToMe=this.receiving===0&&this.receiver===this.game.player;{const p=this.game.player;/* 反應：要移動超過 1 m 才接得到、而且出手時你是靜止的，才量從出手到開始移動的時間 */this.react=this.incomingToMe&&p.vel.length()<.8&&this.routeGoal&&p.root.position.distanceTo(this.routeGoal)>1?{t:0}:null}this.focus=this.receiver===this.game.player?landing:this.support;
   this.label=this.receiver===this.game.player?'你接 · 截擊位置':this.receiving===0?'搭檔接 · 你補位':'回位準備';this.training.newShot();
   this.ready=false;this.shotButtons();this.refreshAssist();el('match').textContent='結束'+this.name;this.captureCheckpoint();this.game.replay.sample(0,true);
  }
@@ -130,7 +132,7 @@ export class BadmintonMatch{
    return;
   }
   if(this.over>0){this.pointPause(dt);return}
-  this.ball.update(dt);this.delay-=dt;coach.tick(dt,this.receiving===0&&this.receiver===this.game.player&&this.canPlay('clear'));if(this.pending)this.game.player.contactTarget=this.ball.model.position.clone();
+  this.ball.update(dt);this.delay-=dt;coach.tick(dt,this.receiving===0&&this.receiver===this.game.player&&this.canPlay('clear'));if(this.react){this.react.t+=dt;if(this.game.player.vel.length()>1||this.react.t>1.2){this.stats?.reaction.push(Math.min(1.2,this.react.t));this.react=null}}if(this.pending)this.game.player.contactTarget=this.ball.model.position.clone();
   if(el('footworkOnly').checked&&this.receiving===0&&this.receiver===this.game.player&&this.canPlay('clear')){this.strike(this.canPlay('kill')?'kill':this.canPlay('smash')?'smash':'clear');return}
   if(this.pending){
    this.pending.time-=dt;if(this.pending.wait>0)this.pending.wait-=dt;
@@ -163,10 +165,11 @@ export class BadmintonMatch{
   if(this.ball.t<1)return;
   const call=this.call(),fault=this.ball.fault==='net'||!call.in;
   const winner=fault?this.receiving:1-this.receiving;if(!this.single&&winner===this.server)this.rightCourt[winner]^=1;this.score[winner]++;el('score').textContent=this.score.join(' : ');
+  if(this.stats&&this.incomingToMe&&!fault){this.stats.incoming++;if(coach.first!=null)this.stats.reached++}this.incomingToMe=false;this.react=null;
   if(this.receiving===0&&this.receiver===this.game.player&&!fault)coach.end();
   this.game.replay.landed({...call,net:this.ball.fault==='net'});
   const feedback=this.receiving===0&&this.receiver===this.game.player&&!fault?(this.lastAttempt||'這球未出拍；提早啟動並觀察球旁提示。'):fault&&this.receiving===1?(this.ball.fault==='net'?'回球碰網；下一拍提高擊球點。':'回球出界；減少伸展失衡，站穩再回球。'):'';
-  this.training.why=explainPoint(this,winner,fault);this.game.replay.tacticalResult=this.training.result(feedback,winner);if(this.stats){const ts=this.game.replay.tacticalResult?.score;if(ts!=null)this.stats.tactics.push(ts);this.stats.longest=Math.max(this.stats.longest,this.hits);const why=this.game.replay.tacticalResult?.why;if(winner===1&&why?.margin!=null&&(!this.stats.key||why.margin<this.stats.key.margin))this.stats.key={...why,at:this.score.join(' : ')}}this.game.replay.critical=this.training.worst;this.game.replay.retryPoint=this.training.worst?.checkpoint||this.training.checkpoints.at(-1)||this.training.active;
+  this.training.why=explainPoint(this,winner,fault);this.game.replay.tacticalResult=this.training.result(feedback,winner);if(this.stats){const ts=this.game.replay.tacticalResult?.score;if(ts!=null)this.stats.tactics.push(ts);{const tr=this.game.replay.tacticalResult;for(const k of ['receive','support','choice'])if(tr?.[k]!=null)this.stats[k].push(tr[k])}this.stats.longest=Math.max(this.stats.longest,this.hits);const why=this.game.replay.tacticalResult?.why;if(winner===1&&why?.margin!=null&&(!this.stats.key||why.margin<this.stats.key.margin))this.stats.key={...why,at:this.score.join(' : ')}}this.game.replay.critical=this.training.worst;this.game.replay.retryPoint=this.training.worst?.checkpoint||this.training.checkpoints.at(-1)||this.training.active;
   this.game.court.goal.visible=this.game.court.cover.visible=false;this.focus=null;this.routeGoal=null;this.pending=null;
   el('kill').disabled=el('smash').disabled=el('clear').disabled=el('drop').disabled=true;
   const mateMiss=!fault&&this.receiving===0&&this.receiver!==this.game.player;
