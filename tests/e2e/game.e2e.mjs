@@ -459,3 +459,20 @@ test('裝置偵測：手機只顯示觸控說明、電腦顯示鍵盤說明，�
   assert.ok(pc.afterTouch.touch && pc.afterTouch.visibleKeys === 0, '觸控螢幕筆電點了螢幕後改顯示觸控說明');
   assert.ok(pc.afterKey.keyboard && pc.afterKey.visibleKeys > 0, '按下遊戲按鍵後改回鍵盤說明');
 });
+
+test('戰術教練：失分時用跑動時間說明原因（沒移動、沒出拍、來不及）', { timeout: 90000 }, () => withPage('why', {}, async page => {
+  const reasons = await page.eval(async () => {
+    const s = ms => new Promise(r => setTimeout(r, ms)), g = __game, m = g.match, out = [];
+    document.getElementById('autoReplay').value = 'off'; document.getElementById('match').click(); await s(200); document.getElementById('coachSkip').click();
+    const t0 = performance.now(); let last = null;
+    while (out.length < 3 && performance.now() - t0 < 60000) {
+      if (m.ready && m.server === 0 && (m.single || m.serverPlayer === g.player)) m.input(false);
+      const tr = g.replay.tacticalResult; if (tr && tr !== last) { last = tr; if (tr.winner === 1 && tr.why?.margin != null) out.push(tr.reason); }
+      await s(40);
+    }
+    return out;
+  });
+  assert.ok(reasons.length >= 1, '至少有一分失分說明');
+  for (const r of reasons) assert.match(r, /\d\.\d\d 秒/, '說明要有時間數據：' + r);
+  assert.ok(reasons.some(r => /幾乎沒有移動|慢了|很難救|來不及|對手失誤|失誤/.test(r)), '測試玩家站著不動，說明應點出原因：' + JSON.stringify(reasons));
+}));
