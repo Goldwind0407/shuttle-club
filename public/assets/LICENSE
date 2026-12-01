@@ -61,3 +61,26 @@ commercial use and modification. https://www.pexels.com/license/
 The players were tracked with MediaPipe Pose Landmarker. The trajectories
 were smoothed, converted to player-local coordinates, and retargeted to the
 game skeleton, with the reaching arm mapped to the racket side.
+
+Further stroke clips (overhead-clear, overhead-smash, overhead-drop, lift-bh,
+net-bh, serve-high) are markerless pose captures from publicly viewable
+YouTube videos, used for this non-commercial project. Only retargeted joint
+rotations are distributed; no video frames or images are included. Poses were
+tracked with MediaPipe Pose Landmarker and retargeted with
+mocap-src/tools/retarget.mjs. Frame numbers refer to the 720p downloads.
+
+  overhead-clear  S2brZPqx288  frames 1808-1840   contact 1823
+    Sikana, "How to Hit a Forehand Overhead Clear | Badminton"
+  overhead-smash  RccLqcPR6zk  frames 260-300     contact 286
+    "German Open Super Slow-Mo: An Se Young"
+  overhead-drop   31O_WuhVbKw  frames 2112-2140   contact 2124
+    Sikana, "How to Hit a Forehand Overhead Drop Shot | Badminton"
+  lift-bh         -n19e7Juab4  frames 1972-2004   contact 1989
+    Sikana, "How to Hit an Underhand Backhand Clear | Badminton"
+  net-bh          oMpT-Tpp09c  frames 2914-2946   contact 2930
+    BWF Shuttle Time, "CE1M7V12 - Strokes - Backhand net shot"
+  serve-high      TeMLHlEOxNA  frames 92-111 and 181-200 (freeze-frame removed)
+    "Forehand Service Technique"
+Video URL: https://www.youtube.com/watch?v=<id>
+If the project becomes commercial, or a rights holder objects, these six
+clips should be replaced.

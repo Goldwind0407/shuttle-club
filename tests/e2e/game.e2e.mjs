@@ -80,7 +80,7 @@ test('動捕：四位球員骨架獨立，跑步原地播放，回放還原腿�
       restored: joints.every((joint, i) => Math.abs(joint.quaternion.dot(saved[i])) > .99999)
     };
   });
-  assert.deepEqual(result.clips, ['idle', 'lift-fh', 'lunge', 'net-fh', 'ready', 'run', 'serve-low', 'split-step']);
+  assert.deepEqual(result.clips, ['idle', 'lift-bh', 'lift-fh', 'lunge', 'net-bh', 'net-fh', 'overhead-clear', 'overhead-drop', 'overhead-smash', 'ready', 'run', 'serve-high', 'serve-low', 'split-step']);
   assert.equal(result.clones, 4);
   assert.equal(result.displacement, 0);
   assert.equal(result.rate, 1);
@@ -139,15 +139,17 @@ test('揮拍分層、接觸影格、IK 與回放（844×390）', { timeout: 6000
   } finally { fixture.close(); }
 });
 
-test('正式 GLB：放網、挑高、短發球使用實拍，缺段使用原姿勢', { timeout: 60000 }, () =>
+test('正式 GLB：九種揮拍都使用實拍片段，接觸影格、拍面位置與回放正確', { timeout: 60000 }, () =>
   withPage('shipping-strokes', { width: 844, height: 390 }, async page => {
     const poses = await page.eval(async () => {
       const g = __game, p = g.player;
       if (!await g.motionReady) throw Error('Missing shipping model');
-      const cases = [['drop', .25, 1.08], ['lowServe', -.2, 1.04], ['clear', .25, .86], ['clear', .25, 1.8], ['smash', .25, 1.8]];
-      return [1 / 60, .04, .12].flatMap(lead => cases.map(([shot, x, y]) => {
-        p.reset(2);
-        const target = p.root.position.clone().set(x, y, 1.65);
+      // [球種, 球的 x, 高度, 球的 z, 球員 z]；x 為負＝反手側
+      const cases = [['drop', .25, 1.08, 1.65, 2], ['lowServe', -.2, 1.04, 1.65, 2], ['clear', .25, .86, 1.65, 2], ['clear', .25, 1.8, 1.65, 2], ['smash', .25, 1.8, 1.65, 2],
+        ['drop', .25, 1.9, 4.2, 4.6], ['clear', -.3, .86, 1.65, 2], ['drop', -.3, 1.08, 1.65, 2], ['highServe', .2, 1.0, 1.65, 2]];
+      return [1 / 60, .04, .12].flatMap(lead => cases.map(([shot, x, y, z, at]) => {
+        p.reset(at);
+        const target = p.root.position.clone().set(x, y, z);
         p.swing(shot, target);
         p.pose(Math.max(0, p.strokeDur * .43 - lead));
         const joints = [p.arms[1], p.arms[1].userData.elbow, p.racket];
@@ -164,7 +166,7 @@ test('正式 GLB：放網、挑高、短發球使用實拍，缺段使用原姿�
           distance, snap, restored: joints.every((n, i) => n.quaternion.angleTo(saved[i]) < .001) };
       }));
     });
-    const clips = ['net-fh', 'serve-low', 'lift-fh', null, null];
+    const clips = ['net-fh', 'serve-low', 'lift-fh', 'overhead-clear', 'overhead-smash', 'overhead-drop', 'lift-bh', 'net-bh', 'serve-high'];
     assert.deepEqual(poses.map(p => p.clip), [...clips, ...clips, ...clips]);
     for (const p of poses) assert.ok(p.error < 1 / 60 && p.snap < .6 && p.distance < .12 && p.restored, JSON.stringify(p));
   }));
@@ -321,6 +323,34 @@ test('時機回饋：太早按顯示「太早」，球到再按顯示準／早�
   assert.ok(r.stemOff, '關閉設定後隱藏高度輔助線');
   assert.match(r.titles[0] || '', /^太早/, '第一下應提示太早，實際：' + JSON.stringify(r.titles));
   assert.match(r.titles[1] || '', /^(準|早|晚)/, '第二下應提示時機，實際：' + JSON.stringify(r.titles));
+}));
+
+test('正手挑高隨揮限制前傾，雙臂與拍面沿原本的世界座標軌跡移動', { timeout: 60000 }, () => withPage('lift-posture', {}, async page => {
+  const r = await page.eval(async () => {
+    const g = __game;
+    if (!await g.motionReady) throw Error('Missing shipping model');
+    g.renderer.setAnimationLoop(null);
+    const p = g.player, up = p.root.position.clone().set(0, 1, 0);
+    const joints = p.arms.flatMap(arm => [arm, arm.userData.elbow]).concat(p.racket);
+    const points = () => joints.map(j => j.getWorldPosition(up.clone()))
+      .concat(p.racket.localToWorld(up.clone().set(0, .54, 0)));
+    let pitch = 0, error = 0, corrected = 0;
+    p.reset(2);
+    p.swing('clear', up.clone().set(.25, .86, 1.65));
+    while (p.stroke > 0) {
+      p.pose(1 / 120);
+      if (!p.motion.liftFrame.active) continue;
+      corrected++;
+      const vertical = up.clone().applyQuaternion(p.upperBody.getWorldQuaternion(p.upperBody.quaternion.clone()).invert());
+      pitch = Math.max(pitch, Math.atan2(vertical.z, vertical.y) * 180 / Math.PI);
+      const displayed = points();
+      p.motion.restoreLiftFrame();
+      points().forEach((point, i) => { error = Math.max(error, point.distanceTo(displayed[i])); });
+      p.motion.correctLiftTorso();
+    }
+    return { pitch, error, corrected };
+  });
+  assert.ok(r.corrected > 5 && r.pitch <= 45.01 && r.error < 1e-6, JSON.stringify(r));
 }));
 
 test('揮拍連續：各球種整段揮拍中，持拍手每幀轉動 ≤ 0.65 rad（不可單幀翻轉）', { timeout: 60000 }, () => withPage('stroke-continuity', {}, async page => {

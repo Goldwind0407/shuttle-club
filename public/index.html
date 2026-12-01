@@ -516,7 +516,6 @@ function selectStrokeClip(kind,height,z,backhand){
  if(kind==='highServe')return 'serve-high';
  if(kind==='lowServe')return 'serve-low';
  if(kind==='drop'&&Math.abs(z)<=3)return 'net-'+hand;
- if(kind==='lift')return 'lift-'+hand;
  if(!['clear','smash','drop'].includes(kind))return null;
  // Side drives use the nearer of the overhead and underhand contact heights.
  if(height<1.25)return 'lift-'+hand;
@@ -537,6 +536,8 @@ class MotionPlayer{
   this.strokeClips=new Map();this.strokeSample=null;
   this.grip=new T.Quaternion().setFromAxisAngle(new T.Vector3(1,0,0),-1.6);
   this.headBase=new T.Quaternion();this.upperRest=player.upperBody.position.clone();
+  this.liftFrame={active:false,upper:new T.Quaternion(),position:v(),arms:player.arms.map(()=>new T.Quaternion()),
+   rotation:new T.Quaternion(),direction:v(),axis:v(1,0,0)};
   for(const [i,side] of ['L','R'].entries()){
    const l=player.legs[i],arm=player.arms[i];
    for(const [suffix,node] of Object.entries({Hip:l.hip,Knee:l.knee,Foot:l.shoe,Toe:l.toe,Arm:arm,Elbow:arm.userData.elbow})){
@@ -592,11 +593,36 @@ class MotionPlayer{
   this.blend=1;this.posed=false;this.state='idle';player.drawRevision=-1;
  }
  reset(){
+  this.restoreLiftFrame();
   this.releaseStroke();
   this.blend=1;this.state='idle';
   for(const [name,action] of this.actions){
    action.time=0;action.setEffectiveWeight(name==='idle'?1:0);
   }
+ }
+ restoreLiftFrame(){
+  const f=this.liftFrame;if(!f.active)return;
+  const p=this.player;
+  p.upperBody.quaternion.copy(f.upper);p.upperBody.position.copy(f.position);
+  p.arms.forEach((arm,i)=>arm.quaternion.copy(f.arms[i]));
+  f.active=false;
+ }
+ correctLiftTorso(previousAngle){
+  if(this.strokeSample?.clip.name!=='lift-fh')return;
+  const p=this.player,f=this.liftFrame,upper=p.upperBody;
+  const vertical=f.direction.copy(_up).applyQuaternion(f.rotation.copy(p.chest.quaternion).multiply(upper.quaternion).invert());
+  // Rotate about the line joining the shoulders. Lateral lean stays captured.
+  const pitch=Math.atan2(vertical.z,vertical.y);
+  const limit=Math.acos(Math.min(1,Math.SQRT1_2/Math.hypot(vertical.y,vertical.z)));
+  const angle=previousAngle??Math.max(0,pitch-limit);
+  if(angle===0)return;
+  f.active=true;f.upper.copy(upper.quaternion);f.position.copy(upper.position);
+  f.angle=angle;upper.quaternion.multiply(f.rotation.setFromAxisAngle(f.axis,angle));
+  const shoulder=p.arms[1].position;
+  upper.position.add(f.direction.copy(shoulder).applyQuaternion(f.upper))
+   .sub(f.direction.copy(shoulder).applyQuaternion(upper.quaternion));
+  f.rotation.invert();
+  p.arms.forEach((arm,i)=>{f.arms[i].copy(arm.quaternion);arm.quaternion.premultiply(f.rotation)});
  }
  releaseStroke(){
   if(this.strokeSample){
@@ -884,6 +910,8 @@ class Player{
  }
  // 接觸瞬間：揮拍停在接觸相位，IK 權重為 1，拍面中心對準羽球。
  impact(kind,point,hand=null){
+  const liftAngle=this.motion?.liftFrame.active?this.motion.liftFrame.angle:0;
+  this.motion?.restoreLiftFrame();
   this.flashAt=performance.now();
   if(kind==='kill'&&!(this.pounce>0)&&!this.dive)this.startPounce(point,'kill');
   if(kind==='save'&&!this.dive)this.startDive(point);
@@ -892,7 +920,7 @@ class Player{
   const torsoBefore=before&&this.chest.quaternion.clone();
   const upperBefore=before&&this.upperBody.quaternion.clone();
   this.swing(kind,point);if(hand!==null)this.backhand=hand;
-  this.stroke=this.strokeDur*(1-CONTACT_AT);this.contactTarget=point.clone();this.pose(0);
+  this.stroke=this.strokeDur*(1-CONTACT_AT);this.contactTarget=point.clone();this.pose(0,false);
   if(before&&joints.some((j,i)=>j.quaternion.angleTo(before[i])>=.6)&&!this.smoothContact(joints,before,point)&&this.motion?.strokeSample){
    // A large seek can also turn the torso before the arm has time to follow.
    const torso=this.chest.quaternion.clone(),upper=this.upperBody.quaternion.clone(),origin=this.upperBody.position.clone();
@@ -906,6 +934,7 @@ class Player{
     this.chest.quaternion.copy(torso);this.upperBody.quaternion.copy(upper);this.upperBody.position.copy(origin);
    }
   }
+  this.motion?.correctLiftTorso(liftAngle);
  }
  smoothContact(joints,before,point){
   // A direct seek can skip the preparation frames. Search for a nearby
@@ -942,7 +971,8 @@ class Player{
    this.contactTarget=contact.clone();if(this.lowFront(contact)&&!(this.lunge>0)){this.lunge=.5;this.lungePoint=contact.clone()}
   }else{this.backhand=false;this.contactTarget=null}
   this.shot=kind===true?'drop':kind===false?'clear':kind;this.strokeDur=STROKE_TIME[this.shot]||.36;this.stroke=this.strokeDur;this.soft=this.shot==='drop'||this.shot==='kill'}
- pose(dt){
+ pose(dt,display=true){
+  this.motion?.restoreLiftFrame();
   const speed=this.vel.length(),weight=Math.min(1,speed/3.5),facing=this.side,dur=this.strokeDur||.36;
   this.phase+=dt*speed*5.8;this.stroke=Math.max(0,(this.stroke||0)-dt);
   this.split=Math.max(0,(this.split||0)-dt);this.lunge=Math.max(0,(this.lunge||0)-dt);
@@ -1064,6 +1094,7 @@ class Player{
   const held=[this.arms[1],this.arms[1].userData.elbow,this.racket];
   if(!this.armPrev||!(dt>0))this.armPrev=held.map(j=>j.quaternion.clone());
   else held.forEach((joint,i)=>{const prev=this.armPrev[i],angle=prev.angleTo(joint.quaternion),max=72*dt;if(angle>max)joint.quaternion.copy(prev.slerp(joint.quaternion,max/angle));prev.copy(joint.quaternion)});
+  if(display)this.motion?.correctLiftTorso();
  }
  update(dt,keys,analog=null){
   if(this.dive){const D=this.dive,t=D.t,sp=t<.08?1.5+t/.08*2.2:t<.42?3.7:t<.72?3.7*(1-(t-.42)/.3):0,pos=this.root.position;

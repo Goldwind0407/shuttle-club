@@ -1,4 +1,7 @@
 node_modules/
 .wrangler/
 tests/e2e/output/
-mocap-src/
+# 動捕來源影片與中間檔只留在本機（不進版本控制、不部署）；tools/ 與說明要保留
+mocap-src/*
+!mocap-src/tools/
+!mocap-src/README.md
