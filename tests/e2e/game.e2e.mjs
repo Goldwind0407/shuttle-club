@@ -441,3 +441,21 @@ test('使用者體驗：第一次比賽的操作引導、比賽速度、每分�
   assert.equal(r.card.replayAuto, false, '比賽結束不再強制自動回放');
   assert.ok(r.card.again, '「再打一場」開始新的一場並收起結算卡');
 }));
+
+test('裝置偵測：手機只顯示觸控說明、電腦顯示鍵盤說明，實際輸入改變時跟著切換', { timeout: 60000 }, async () => {
+  const check = () => ({ touch: document.body.classList.contains('touch-ui'), keyboard: document.body.classList.contains('keyboard-ui'),
+    visibleKeys: [...document.querySelectorAll('.key,.pc-only')].filter(e => e.getClientRects().length).length,
+    hint: document.getElementById('hint').textContent });
+  let phone, pc;
+  await withPage('device-phone', {}, async page => { phone = await page.eval(check); });
+  await withPage('device-pc', { width: 1366, height: 768, mobile: false }, async page => {
+    pc = await page.eval(check);
+    await page.tap('#view'); pc.afterTouch = await page.eval(check);
+    await page.send('Input.dispatchKeyEvent', { type: 'keyDown', code: 'KeyW', key: 'w' }); await page.send('Input.dispatchKeyEvent', { type: 'keyUp', code: 'KeyW', key: 'w' });
+    pc.afterKey = await page.eval(check);
+  });
+  assert.ok(phone.touch && phone.visibleKeys === 0 && !/WASD|空白鍵/.test(phone.hint), '手機：' + JSON.stringify(phone));
+  assert.ok(pc.keyboard && pc.visibleKeys > 0 && /空白鍵/.test(pc.hint), '電腦：' + JSON.stringify(pc));
+  assert.ok(pc.afterTouch.touch && pc.afterTouch.visibleKeys === 0, '觸控螢幕筆電點了螢幕後改顯示觸控說明');
+  assert.ok(pc.afterKey.keyboard && pc.afterKey.visibleKeys > 0, '按下遊戲按鍵後改回鍵盤說明');
+});
