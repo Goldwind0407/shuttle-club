@@ -2,10 +2,10 @@
 // 由 index.html 拆出；各檔以原生 ES 模組互相匯入，不需建置步驟。
 import * as Rules from '../rules.js';
 import * as Director from '../replay-director.js';
-import { contactSound, el, points, v } from './core.js';
+import { clamp, contactSound, el, points, v } from './core.js';
 import { single } from './lessons.js';
 import { CONTACT_AT, Player, STROKE_TIME } from './player.js';
-import { AI_LEVELS, aiLevel, coach, isTouch, noKeys, serveContact, shotLabel, shotNames, trainingPrefs } from './prefs.js';
+import { AI_LEVELS, AI_STYLES, pickStyle, aiLevel, coach, isTouch, noKeys, serveContact, shotLabel, shotNames, trainingPrefs } from './prefs.js';
 import { Shuttlecock } from './shuttle.js';
 import { TacticsCoach, coveragePlan, explainPoint, interception, recoveryPlan } from './tactics.js';
 
@@ -34,7 +34,7 @@ export class BadmintonMatch{
   this.teams.forEach((team,side)=>team.forEach((player,i)=>{const active=side===server?player===this.serverPlayer:player===this.serveReceiver;const x=side===server?serviceX:-serviceX;player.reset((side?-1:1)*(active?2.65:4.6),active?x:-x)}));
  }
  get target(){return Number(el('pointsTarget').value)||21}
- start(){el('format').disabled=true;el('pointsTarget').disabled=true;this.stats={tactics:[],longest:0,hits:0,receive:[],support:[],choice:[],reaction:[],incoming:0,reached:0};this.incomingToMe=false;this.react=null;coach.resetTally();this.serve(0)}
+ start(){this.style=pickStyle();el('format').disabled=true;el('pointsTarget').disabled=true;this.stats={tactics:[],longest:0,hits:0,receive:[],support:[],choice:[],reaction:[],incoming:0,reached:0};this.incomingToMe=false;this.react=null;coach.resetTally();this.serve(0)}
  serve(side){
   this.formation(side);this.hits=0;this.server=side;this.ready=true;
   this.focus=null;this.routeGoal=null;this.training.reset();this.training.retrying=false;this.lastAttempt=null;this.pending=null;this.game.court.cover.visible=false;const aiServe=side===1||!this.single&&this.serverPlayer!==this.game.player;
@@ -49,8 +49,8 @@ export class BadmintonMatch{
   if(!serve&&hitter===this.game.player){coach.hit(this.ball.model.position.y);if(this.stats)this.stats.hits++}coach.reset();
   this.pending=null;if(hitter.dive&&!serve){kind='save';short=true}
   const side=hitter.side===1?0:1,other=1-side,team=this.teams[other],sign=other?-1:1;let depthSave=0;
-  const depth=sign*(serve?(kind==='lowServe'?2.24:this.single?6.18:5.58):kind==='smash'?3.6+Math.random()*1.65:kind==='kill'?2.6+Math.random()*1.2:short?1.1+Math.random()*.65:5.45+Math.random()*.76);
-  const L=hitter.side<0?aiLevel():AI_LEVELS.hard,width=L.width[0]+Math.random()*(this.single?L.width[1]*.7:L.width[1]);
+  const S=hitter.side<0?aiLevel().style:null;const depth=sign*(serve?(kind==='lowServe'?2.24:this.single?6.18:5.58):kind==='smash'?3.6+Math.random()*1.65:kind==='kill'?2.6+Math.random()*1.2:short?(S?.netTight?.95+Math.random()*.4:1.1+Math.random()*.65):Math.min(6.45,5.45+Math.random()*.76+(S?.deep||0)));
+  const L=hitter.side<0?aiLevel():AI_LEVELS.hard,width=Math.min(this.single?2.45:2.85,L.width[0]+Math.random()*(this.single?L.width[1]*.7:L.width[1]));
   const corners=[v(-width,0,depth),v(width,0,depth)];
   // 根據對手此刻的位置選擇較空的一側，讓調動對手有實際效果。
   const space=pos=>Math.min(...team.map(p=>p.root.position.distanceTo(pos)));
@@ -61,7 +61,7 @@ export class BadmintonMatch{
   if(serve)this.game.replay.begin();const incoming=serve?v():this.ball.velocity();if(prefs)this.training.choice(kind,start);hitter.impact(kind,start,prefs&&!prefs.hand?prefs.back:null);this.ball.launch(start,dest,short,kind,serve?null:hitter,false,prefs,incoming);this.game.replay.flight(this.ball);this.game.replay.mark(hitter,kind,this.ball.launchSpeed);contactSound(true);if(hitter===this.game.player)this.lastAttempt=null;this.receiving=other;this.hits++;this.short=short;
   const landing=this.ball.to;const candidates=team.map(p=>({p,...interception(this.ball,p,p===this.game.player?0:p.side<0?aiLevel().delay:.08)}));candidates.sort((a,b)=>Number(b.slack>=0)-Number(a.slack>=0)||(a.slack>=0&&b.slack>=0?a.time-b.time:b.slack-a.slack));if(serve&&!this.single){const designated=candidates.find(c=>c.p===this.serveReceiver);if(designated)candidates.splice(0,candidates.length,designated,...candidates.filter(c=>c!==designated))}this.receiver=candidates[0].p;
   for(const defender of team)defender.prepare();this.delay=team[0].side<0?aiLevel().delay:.08;this.aiSwingStarted=false;this.rescueUsed=false;this.aiIntercept=candidates[0];this.dynamicClock=0;if(this.receiver!==this.game.player)this.receiver.target=candidates[0].target;this.support=null;this.lastHitter=hitter;this.lastKind=kind;
-  const plan=recoveryPlan(this.teams[side],hitter,kind,this.ball);this.teams[side].forEach((p,i)=>{if(p===this.game.player)this.support=plan[i];else p.target=plan[i]});
+  const plan=recoveryPlan(this.teams[side],hitter,kind,this.ball);if(hitter.side<0){const R=aiLevel().style.recover;if(R)for(const q of plan)q.z=Math.sign(q.z)*clamp(Math.abs(q.z)-R,1.5,5.6)}this.teams[side].forEach((p,i)=>{if(p===this.game.player)this.support=plan[i];else p.target=plan[i]});
   const cover=coveragePlan(team,this.receiver,candidates[0].target);if(cover){if(cover.mate===this.game.player)this.support=cover.cover;else cover.mate.target=cover.cover;}
   this.routeGoal=this.receiver===this.game.player?candidates[0].target:this.support;this.incomingToMe=this.receiving===0&&this.receiver===this.game.player;{const p=this.game.player;/* 反應：要移動超過 1 m 才接得到、而且出手時你是靜止的，才量從出手到開始移動的時間 */this.react=this.incomingToMe&&p.vel.length()<.8&&this.routeGoal&&p.root.position.distanceTo(this.routeGoal)>1?{t:0}:null}this.focus=this.receiver===this.game.player?landing:this.support;
   this.label=this.receiver===this.game.player?'你接 · 截擊位置':this.receiving===0?'搭檔接 · 你補位':'回位準備';this.training.newShot();
@@ -197,10 +197,11 @@ export class BadmintonMatch{
   if(ai.diving())return 'save';
   const L=ai.side<0?aiLevel():AI_LEVELS.hard;
   if(this.canPlay('kill',ai)&&r<L.kill)return 'kill';
-  if(this.canPlay('smash',ai)&&y>2.0&&r<L.smash)return 'smash';
-  if(y>1.2&&depth>4.2&&r<L.drop)return 'drop';
+  const S=L.style||AI_STYLES.balanced;
+  if(this.canPlay('smash',ai)&&y>S.smashY&&r<L.smash)return 'smash';
+  if(y>S.dropY&&depth>S.dropAt&&r<L.drop)return 'drop';
   if(depth<3)return 'clear';
-  return y>1.2&&r<.3?'drop':'clear';
+  return y>S.dropY&&r<S.lift?'drop':'clear';
  }
 }
 // 轉播式回放：球員骨架以 60 Hz 打包取樣；羽球不取樣，直接重播 240 Hz 物理路徑（含翻轉與落地彈跳），慢動作也精確。

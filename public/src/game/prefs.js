@@ -16,7 +16,24 @@ export const HANDICAP={beginner:{buffer:.8,reach:.25},intermediate:{buffer:.5,re
 export function handicap(){return HANDICAP[el('assistLevel').value]||(el('timingAssist').checked?HANDICAP.intermediate:HANDICAP.simulation)}
 // 對手強度：只影響對手（紅隊），搭檔維持「困難」等級以免拖累玩家。
 export const AI_LEVELS={easy:{speed:2.9,delay:.2,kill:.5,smash:.35,drop:.5,open:.55,width:[1.4,.6],assist:-.6},normal:{speed:3.2,delay:.13,kill:.7,smash:.55,drop:.6,open:.7,width:[1.65,.75],assist:0},hard:{speed:3.4,delay:.08,kill:.85,smash:.7,drop:.65,open:.8,width:[1.85,.85],assist:.3}};
-export const aiLevel=()=>AI_LEVELS[el('aiLevel')?.value]||AI_LEVELS.normal;
+// 對手打法：與強度分開，只影響對手（紅隊）。數值是在強度上的調整：機率為倍率、速度與延遲為加減、
+// open＝打向空檔的機率、width＝落點加寬、deep＝高遠球加深、netTight＝網前球貼網、dropY＝可放網／吊球的最低擊球點、
+// lift＝其他情況改打吊球的機率、dropAt＝對手平均站多後面（離網公尺）就吊網前、smashY＝可殺球的最低擊球點、recover＝回位往網前（正）或往後（負）幾公尺。
+const STYLE_BASE={speed:0,delay:0,kill:1,smash:1,drop:1,open:null,width:0,assist:0,deep:0,netTight:false,dropY:1.2,lift:.3,smashY:2.0,recover:0,dropAt:4.2};
+export const AI_STYLES={
+ balanced:{...STYLE_BASE,key:'balanced',name:'均衡型',desc:'攻守平均，看球的高度決定進攻或過渡。',counter:'先把基本功做好：回中心、身前擊球。'},
+ attacker:{...STYLE_BASE,key:'attacker',name:'愛殺球型',desc:'一有高球就殺，網前高球也直接撲。',counter:'少給高球：挑球要挑到底線兩角，平抽或放網讓他沒機會下壓；回位時重心放低、拍子舉在身前守殺。',kill:1.2,smash:1.5,smashY:1.85,drop:.55,lift:.15,recover:.5},
+ net:{...STYLE_BASE,key:'net',name:'網前型',desc:'愛放網、搓球和撲網，站位靠前。',counter:'把他推離網前：挑深到底線，或打平高球過頂；自己放網時要更貼網。',kill:1.25,smash:.7,drop:1.5,dropY:.9,lift:.55,netTight:true,recover:.8,dropAt:3.6},
+ defender:{...STYLE_BASE,key:'defender',name:'防守型',desc:'很少進攻，把球都挑到底線，跑得快、失誤少。',counter:'要有耐心：用吊球和殺球的組合拉開空檔，找到機會再下壓，別急著打邊線。',speed:.3,delay:-.03,kill:.5,smash:.35,drop:.45,lift:.1,assist:.25,deep:.3,recover:-.5},
+ mover:{...STYLE_BASE,key:'mover',name:'調動型',desc:'專打你的空檔，前後左右四方調動。',counter:'每拍打完立刻回中心，不要停在原地看球；自己出球時打深，減少他調動的角度。',open:.95,width:.3,drop:1.3,lift:.45,dropAt:3.3}};
+let styleKey='balanced';
+/** 比賽開始時決定這場的打法（「隨機」從四種有特色的打法挑一種）。 */
+export function pickStyle(){const v=el('aiStyle')?.value||'balanced',pool=['attacker','net','defender','mover'];styleKey=v==='random'?pool[Math.floor(Math.random()*pool.length)]:AI_STYLES[v]?v:'balanced';return AI_STYLES[styleKey]}
+export const aiStyle=()=>AI_STYLES[styleKey];
+const unit=x=>Math.max(0,Math.min(.97,x));
+/** 對手的實際參數＝強度＋打法。 */
+export const aiLevel=()=>{const L=AI_LEVELS[el('aiLevel')?.value]||AI_LEVELS.normal,S=aiStyle();
+ return {...L,speed:L.speed+S.speed,delay:Math.max(.04,L.delay+S.delay),kill:unit(L.kill*S.kill),smash:unit(L.smash*S.smash),drop:unit(L.drop*S.drop),open:S.open??L.open,width:[L.width[0]+S.width,L.width[1]],assist:L.assist+S.assist,style:S}};
 // 擊球時機回饋：記下按鍵時間，和球「實際」進入／離開可擊範圍的時間比較，事後告訴玩家早或晚了幾秒。
 // 因為要等球真的到了才知道窗口，揮空的回饋會在球進入範圍（太早）或離開範圍（太晚）時才顯示。
 // 裝置偵測：手機／平板顯示觸控說明，電腦顯示鍵盤說明。開啟時依裝置判斷（主要指標為觸控、瀏覽器回報行動裝置、

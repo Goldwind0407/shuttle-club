@@ -528,3 +528,30 @@ test('平行時空復盤：失分後回到關鍵一拍，顯示站位地圖、�
   assert.ok(/對手/.test(r.mine), '我方出球比較：' + r.mine);
   assert.ok(!r.after.replaying && r.after.state === 'rally' && !r.after.groupVisible, '從這一刻重打：離開回放回到比賽：' + JSON.stringify(r.after));
 }));
+
+test('對手打法：開場提示打法、隨機會換成有特色的打法、結算卡列出打法與應對方式', { timeout: 90000 }, () => withPage('styles', {}, async page => {
+  const r = await page.eval(async () => {
+    const s = ms => new Promise(r => setTimeout(r, ms)), g = __game, m = g.match, $ = id => document.getElementById(id);
+    $('pointsTarget').value = '5'; $('pointsTarget').dispatchEvent(new Event('change'));
+    $('aiStyle').value = 'attacker'; $('aiStyle').dispatchEvent(new Event('change'));
+    $('match').click(); await s(200);
+    const attacker = { key: m.style.key, toast: $('toast').textContent, smashMul: m.style.smash };
+    $('coachSkip').click();
+    const t0 = performance.now();
+    while (g.state === 'rally' && performance.now() - t0 < 70000) {
+      if (g.replay.playing) $('replayExit').click();
+      if (m.ready && m.server === 0 && (m.single || m.serverPlayer === g.player)) m.input(false);
+      await s(50);
+    }
+    const card = { rows: $('rcStats').textContent, tip: $('rcTip').textContent };
+    $('aiStyle').value = 'random'; $('aiStyle').dispatchEvent(new Event('change'));
+    const picks = new Set();
+    for (let i = 0; i < 12; i++) { g.reset(); $('match').click(); await s(30); picks.add(m.style.key); }
+    return { attacker, card, picks: [...picks], saved: localStorage.getItem('shuttle-v8-aiStyle12') };
+  });
+  assert.equal(r.attacker.key, 'attacker'); assert.ok(r.attacker.smashMul > 1);
+  assert.match(r.attacker.toast, /愛殺球型/, '開場提示對手打法');
+  assert.match(r.card.rows, /對手打法愛殺球型/); assert.match(r.card.tip, /對付愛殺球型/);
+  assert.ok(r.picks.length >= 2 && !r.picks.includes('balanced'), '隨機會在有特色的打法之間換：' + r.picks);
+  assert.match(r.saved, /random/, '打法設定會記住');
+}));
