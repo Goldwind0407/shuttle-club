@@ -10,18 +10,47 @@ import { serve, launch } from './browser.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const outDir = path.join(here, 'output');
+const strokes = ['overhead-clear', 'overhead-smash', 'overhead-drop', 'lift-fh', 'lift-bh',
+  'net-fh', 'net-bh', 'serve-high', 'serve-low'];
+
+// Exercise optional GLTFLoader channels even when the shipping model has no licensed stroke.
+// These copies of idle tracks exist only in the test server's memory.
+function strokeFixture(brokenClip) {
+  const model = fs.readFileSync(path.resolve(here, '../../public/assets/models/player.glb'));
+  const end = 20 + model.readUInt32LE(12);
+  const gltf = JSON.parse(model.subarray(20, end));
+  const idle = gltf.animations.find(a => a.name === 'idle');
+  const hand = gltf.nodes.findIndex(n => n.name === 'RHand');
+  gltf.animations = gltf.animations.filter(a => !strokes.includes(a.name));
+  for (const [i, name] of strokes.entries()) {
+    const a = structuredClone(idle);
+    const elbow = a.channels.find(c => gltf.nodes[c.target.node].name === 'RElbow');
+    a.channels.push({ sampler: elbow.sampler, target: { node: hand, path: 'rotation' } });
+    a.name = name;
+    a.extras = { contactFrame: i + 3, fps: 30 };
+    if (name === brokenClip) a.samplers[0].output = gltf.accessors.length + 1;
+    gltf.animations.push(a);
+  }
+  const json = Buffer.from(JSON.stringify(gltf));
+  const padded = Buffer.alloc(Math.ceil(json.length / 4) * 4, 32);
+  json.copy(padded);
+  const result = Buffer.concat([model.subarray(0, 20), padded, model.subarray(end)]);
+  result.writeUInt32LE(result.length, 8);
+  result.writeUInt32LE(padded.length, 12);
+  return result;
+}
 let server, browser;
 
 before(async () => { server = await serve(path.resolve(here, '../../public')); browser = await launch(); fs.mkdirSync(outDir, { recursive: true }); });
 after(() => { browser?.close(); server?.close(); });
 
 /** 開一個乾淨的分頁（清掉上一個測試存下的設定），跑完自動關閉；失敗時截圖。 */
-async function withPage(name, opts, fn) {
+async function withPage(name, opts, fn, url = server.url) {
   const page = await browser.page(opts);
   try {
-    const origin = server.url.replace(/\/$/, '');
+    const origin = url.replace(/\/$/, '');
     await page.send('Storage.clearDataForOrigin', { origin, storageTypes: 'all' });
-    await page.goto(server.url + '?debug');
+    await page.goto(url + '?debug');
     await fn(page);
     assert.deepEqual(page.errors, [], '頁面不可有未處理的錯誤');
   } catch (e) {
@@ -45,18 +74,113 @@ test('動捕：四位球員骨架獨立，跑步原地播放，回放還原腿�
     const moving = joints.some((joint, i) => joint.quaternion.angleTo(saved[i]) > .01);
     g.replay.show(frame, frame, 0);
     return {
-      clips: Array.from(motion.actions.keys()).sort(), rate, moving,
+      clips: [...motion.actions.keys(), ...motion.strokeClips.keys()].sort(), rate, moving,
       clones: new Set(rigs.map(rig => rig.getObjectByName('LHip'))).size,
       displacement: origin.distanceTo(player.root.position),
       restored: joints.every((joint, i) => Math.abs(joint.quaternion.dot(saved[i])) > .99999)
     };
   });
-  assert.deepEqual(result.clips, ['idle', 'lunge', 'ready', 'run', 'split-step']);
+  assert.deepEqual(result.clips, ['idle', 'lift-fh', 'lunge', 'net-fh', 'ready', 'run', 'serve-low', 'split-step']);
   assert.equal(result.clones, 4);
   assert.equal(result.displacement, 0);
   assert.equal(result.rate, 1);
   assert.ok(result.moving && result.restored);
 }));
+
+test('揮拍分層、接觸影格、IK 與回放（844×390）', { timeout: 60000 }, async () => {
+  const root = path.resolve(here, '../../public');
+  const fixture = await serve(root, new Map([['/assets/models/player.glb', strokeFixture()]]));
+  try {
+    await withPage('stroke-contact', { width: 844, height: 390 }, async page => {
+      const result = await page.eval(async () => {
+        const g = __game, p = g.player;
+        if (!await g.motionReady) throw Error('Fixture GLB failed to load');
+        g.renderer.setAnimationLoop(null);
+        const quality = document.getElementById('quality');
+        quality.value = 'eco';
+        quality.onchange();
+        const cases = [
+          ['clear', 1.8, 4, .25], ['smash', 1.85, 4, .25], ['drop', 1.7, 4, .25],
+          ['clear', .87, 2, .25], ['clear', .87, 2, -.2],
+          ['drop', 1.1, 2, .25], ['drop', 1.1, 2, -.2],
+          ['highServe', 1.04, 4, .25], ['lowServe', 1.04, 4, -.2]
+        ];
+        return cases.map(([kind, height, z, x]) => {
+          p.reset(z);
+          const point = p.root.position.clone().set(x, height, z - .33);
+          const arm = p.arms[1], joints = [arm, arm.userData.elbow, p.racket];
+          p.swing(kind, point);
+          const hit = p.strokeDur * .43;
+          p.pose(hit - 1 / 60);
+          const previous = joints.map(n => n.quaternion.clone());
+          p.pose(1 / 60);
+          const naturalTime = p.motion.strokeSample.time;
+          // Restore the preceding game frame, then take impact()'s direct seek path.
+          p.stroke = p.strokeDur - hit + 1 / 60;
+          p.pose(0);
+          p.impact(kind, point);
+          const sample = p.motion.strokeSample;
+          const snap = joints.map((n, i) => n.quaternion.angleTo(previous[i]));
+          const distance = p.racket.localToWorld(point.clone().set(0, .54, 0)).distanceTo(point);
+          const saved = joints.map(n => n.quaternion.clone()), frame = g.replay.take();
+          for (const joint of joints) joint.rotation.set(.7, -.9, .4);
+          g.replay.show(frame, frame, 0);
+          return { name: sample.clip.name, naturalTime, time: sample.time, snap, distance,
+            marker: sample.marker.contactFrame / sample.marker.fps,
+            restored: joints.every((n, i) => n.quaternion.angleTo(saved[i]) < .001) };
+        });
+      });
+      assert.deepEqual(result.map(r => r.name), strokes);
+      for (const r of result) {
+        assert.ok(Math.abs(r.time - r.marker) < 1 / 60 && Math.abs(r.naturalTime - r.marker) < 1 / 60, JSON.stringify(r));
+        assert.ok(r.distance < .12 && r.snap.every(angle => angle < .6) && r.restored, JSON.stringify(r));
+      }
+    }, fixture.url);
+  } finally { fixture.close(); }
+});
+
+test('正式 GLB：放網、挑高、短發球使用實拍，缺段使用原姿勢', { timeout: 60000 }, () =>
+  withPage('shipping-strokes', { width: 844, height: 390 }, async page => {
+    const poses = await page.eval(async () => {
+      const g = __game, p = g.player;
+      if (!await g.motionReady) throw Error('Missing shipping model');
+      const cases = [['drop', .25, 1.08], ['lowServe', -.2, 1.04], ['clear', .25, .86], ['clear', .25, 1.8], ['smash', .25, 1.8]];
+      return [1 / 60, .04, .12].flatMap(lead => cases.map(([shot, x, y]) => {
+        p.reset(2);
+        const target = p.root.position.clone().set(x, y, 1.65);
+        p.swing(shot, target);
+        p.pose(Math.max(0, p.strokeDur * .43 - lead));
+        const joints = [p.arms[1], p.arms[1].userData.elbow, p.racket];
+        const previous = joints.map(n => n.quaternion.clone());
+        p.impact(shot, target);
+        const sample = p.motion.strokeSample;
+        const error = sample ? Math.abs(sample.time - sample.marker.contactFrame / sample.marker.fps) : 0;
+        const snap = Math.max(...joints.map((n, i) => n.quaternion.angleTo(previous[i])));
+        const saved = joints.map(n => n.quaternion.clone()), frame = g.replay.take();
+        const distance = p.racket.localToWorld(target.clone().set(0, .54, 0)).distanceTo(target);
+        p.pose(.08);
+        g.replay.show(frame, frame, 0);
+        return { clip: sample?.clip.name ?? null, error,
+          distance, snap, restored: joints.every((n, i) => n.quaternion.angleTo(saved[i]) < .001) };
+      }));
+    });
+    const clips = ['net-fh', 'serve-low', 'lift-fh', null, null];
+    assert.deepEqual(poses.map(p => p.clip), [...clips, ...clips, ...clips]);
+    for (const p of poses) assert.ok(p.error < 1 / 60 && p.snap < .6 && p.distance < .12 && p.restored, JSON.stringify(p));
+  }));
+
+test('選用揮拍片段的損壞軌道不影響其餘片段', { timeout: 60000 }, async () => {
+  const fixture = await serve(path.resolve(here, '../../public'), new Map([['/assets/models/player.glb', strokeFixture('net-bh')]]));
+  try {
+    await withPage('damaged-stroke', {}, async page => {
+      const names = await page.eval(async () => {
+        if (!await __game.motionReady) throw Error('One optional stroke disabled the whole asset');
+        return [...__game.player.motion.strokeClips.keys()].sort();
+      });
+      assert.deepEqual(names, strokes.filter(name => name !== 'net-bh').sort());
+    }, fixture.url);
+  } finally { fixture.close(); }
+});
 
 test('載入：沒有錯誤訊息，雙指縮放已鎖定', { timeout: 60000 }, () => withPage('boot', {}, async page => {
   const r = await page.eval(() => ({ error: document.getElementById('error').textContent, viewport: document.querySelector('meta[name=viewport]').content, state: __game.state }));

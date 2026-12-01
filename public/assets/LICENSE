@@ -26,7 +26,7 @@ are distributed under the Three.js MIT license above.
 Source: https://github.com/mrdoob/three.js/tree/r170/examples/jsm
 
 models/player.glb
-The mesh is derived from this project's player geometry. The five in-place
+The mesh is derived from this project's player geometry. The four captured
 clips are edited and retargeted from the CMU Graphics Lab Motion Capture
 Database, via Bruce Hahn's BVH conversion distributed at
 https://github.com/una-dinosauria/cmu-mocap/tree/master/data .
@@ -35,8 +35,29 @@ Source takes and inclusive source frame ranges at 120 Hz:
   ready       16_01  pre-jump knee flexion     78-96 (forward and reverse)
   run         09_01  run                       18-102
   split-step  16_01  jump, reduced envelope    74-210
-  lunge      144_17  lunges                   435-629
 The data used in this project was obtained from mocap.cs.cmu.edu.
 The database was created with funding from NSF EIA-0196217.
 CMU permits use in commercially sold products but prohibits resale of the
 motion data itself, including converted data. See https://mocap.cs.cmu.edu/ .
+
+Additional in-place clips are markerless motion captures derived from video.
+Only retargeted joint data is distributed. Source ranges below are inclusive,
+zero-based frames in the Pexels downloads. Contact markers in the
+GLB are relative to the start of each clip and estimated to the nearest frame.
+
+  lunge     take 32066270   frames 215-248   30 fps   blue shirt, near court
+  net-fh    take 32066270   frames 221-243   30 fps   contact 233 (local 12)
+  serve-low take 35427621   frames 250-290   30 fps   contact 278 (local 28)
+  lift-fh   take 35087074   frames 363-389   30000/1199 fps   contact 378 (local 15)
+
+Richard L, Energetic Indoor Badminton Match in Gym
+https://www.pexels.com/video/energetic-indoor-badminton-match-in-gym-32066270/
+MY EYES📸, Exciting Indoor Badminton Match in Progress
+https://www.pexels.com/video/exciting-indoor-badminton-match-in-progress-35427621/
+Sarthak Raj, Dynamic Indoor Badminton Match with Youths
+https://www.pexels.com/video/dynamic-indoor-badminton-match-with-youths-35087074/
+All three source videos are distributed under the Pexels License, which permits
+commercial use and modification. https://www.pexels.com/license/
+The players were tracked with MediaPipe Pose Landmarker. The trajectories
+were smoothed, converted to player-local coordinates, and retargeted to the
+game skeleton, with the reaching arm mapped to the racket side.

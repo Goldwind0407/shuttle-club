@@ -363,7 +363,7 @@ const strokes={
 };
 // 各球種完整揮拍時間（秒）；接觸點固定在 43% 處。殺球、撲球前揮短促，發高遠球引拍較長。
 const STROKE_TIME={save:.30,smash:.30,kill:.32,clear:.36,drop:.34,highServe:.44,lowServe:.30};
-const CONTACT_AT=.43,_up=v(0,1,0),_qa=new T.Quaternion(),_qe=new T.Quaternion(),_qr=new T.Quaternion();
+const CONTACT_AT=.43,_qt=new T.Quaternion(),_up=v(0,1,0),_qa=new T.Quaternion(),_qe=new T.Quaternion(),_qr=new T.Quaternion();
 const hairStyles={crop:'俐落短髮',sweep:'側分',curls:'短捲髮',bob:'短鮑伯',pony:'高馬尾',bun:'丸子頭'};
 const avatarPresets=[
  {gender:'male',skin:'#ce946d',style:'crop',hair:'#282127'},
@@ -510,8 +510,20 @@ function mergeMotionBody(scene,mergeGeometries){
  for(const part of parts.slice(1))part.removeFromParent();
  for(const g of geometries)g.dispose();
 }
+const strokeClips=['overhead-clear','overhead-smash','overhead-drop','lift-fh','lift-bh','net-fh','net-bh','serve-high','serve-low'];
+function selectStrokeClip(kind,height,z,backhand){
+ const hand=backhand?'bh':'fh';
+ if(kind==='highServe')return 'serve-high';
+ if(kind==='lowServe')return 'serve-low';
+ if(kind==='drop'&&Math.abs(z)<=3)return 'net-'+hand;
+ if(kind==='lift')return 'lift-'+hand;
+ if(!['clear','smash','drop'].includes(kind))return null;
+ // Side drives use the nearer of the overhead and underhand contact heights.
+ if(height<1.25)return 'lift-'+hand;
+ return 'overhead-'+kind;
+}
 class MotionPlayer{
- constructor(player,game,rig,clips,runSpeed){
+ constructor(player,game,rig,clips,runSpeed,optional){
   this.player=player;this.game=game;this.mixer=new T.AnimationMixer(rig);
   this.actions=new Map();this.runSpeed=runSpeed;
   for(const clip of clips){
@@ -522,12 +534,27 @@ class MotionPlayer{
   }
   const targets={Pelvis:player.pelvisRig,Chest:player.chest,UpperBody:player.upperBody,Head:player.head,Shirt:player.shirt};
   this.links=[];
+  this.strokeClips=new Map();this.strokeSample=null;
+  this.grip=new T.Quaternion().setFromAxisAngle(new T.Vector3(1,0,0),-1.6);
+  this.headBase=new T.Quaternion();this.upperRest=player.upperBody.position.clone();
   for(const [i,side] of ['L','R'].entries()){
    const l=player.legs[i],arm=player.arms[i];
    for(const [suffix,node] of Object.entries({Hip:l.hip,Knee:l.knee,Foot:l.shoe,Toe:l.toe,Arm:arm,Elbow:arm.userData.elbow})){
     const name=side+suffix;targets[name]=node;
     this.links.push({source:rig.getObjectByName(name),node,leg:!['Arm','Elbow'].includes(suffix)});
    }
+  }
+  for(const {clip,marker} of optional){
+   const tracks=[];
+   for(const track of clip.tracks){
+    const [name,property]=track.name.split('.');
+    const node=name==='RHand'?player.racket:targets[name];
+    if(node&&property==='quaternion'&&name!=='Pelvis'&&name!=='Shirt'){
+     tracks.push({name,node,curve:track.createInterpolant(),leg:/^[LR](Hip|Knee|Foot|Toe)$/.test(name)});
+    }
+   }
+   if(['RArm','RElbow','RHand'].every(name=>tracks.some(t=>t.name===name)))
+    this.strokeClips.set(clip.name,{clip,marker,tracks,time:0});
   }
   this.hips=rig.getObjectByName('Pelvis');this.chest=rig.getObjectByName('Chest');
   const surfaces=[];rig.traverse(o=>{if(o.isSkinnedMesh)surfaces.push(o)});
@@ -565,13 +592,38 @@ class MotionPlayer{
   this.blend=1;this.posed=false;this.state='idle';player.drawRevision=-1;
  }
  reset(){
+  this.releaseStroke();
   this.blend=1;this.state='idle';
   for(const [name,action] of this.actions){
    action.time=0;action.setEffectiveWeight(name==='idle'?1:0);
   }
  }
+ releaseStroke(){
+  if(this.strokeSample){
+   this.player.upperBody.quaternion.identity();
+   this.player.upperBody.position.copy(this.upperRest);
+   this.player.head.quaternion.copy(this.headBase);
+   this.strokeSample=null;
+  }
+ }
+ sampleStroke(sample,speed){
+  const p=this.player;
+  this.strokeSample=sample;this.headBase.copy(p.head.quaternion);
+  const elapsed=p.strokeDur-p.stroke;
+  const weight=T.MathUtils.smoothstep(Math.min(elapsed,p.stroke),0,.06);
+  sample.time=captureTime(1-p.stroke/p.strokeDur,sample.clip.duration,sample.marker);
+  const scissors=speed<.3&&sample.clip.name.startsWith('overhead-');
+  for(const {name,node,curve,leg} of sample.tracks){
+   if(leg&&!scissors)continue;
+   this.rotation.fromArray(curve.evaluate(sample.time));
+   if(name==='RHand')this.rotation.multiply(this.grip);
+   node.quaternion.slerp(this.rotation,leg?weight*.5:weight);
+   if(name==='UpperBody')node.position.copy(this.upperRest).applyQuaternion(node.quaternion);
+  }
+ }
  sample(dt){
   const p=this.player,speed=p.vel.length();
+  this.releaseStroke();
   if(p.dive||p.pounce>0||p.jump>0){
    this.blend=0;p.pelvisRig.position.y=0;
    for(const {toe} of p.legs)toe.quaternion.identity();
@@ -591,7 +643,8 @@ class MotionPlayer{
    }
   }
   this.mixer.update(dt);
-  const upperFree=!p.stroke&&!p.servePrep;
+  const stroke=p.stroke&&this.strokeClips.get(selectStrokeClip(p.shot,p.strokeHeight,p.strokeZ,p.backhand));
+  const upperFree=(!p.stroke||stroke)&&!p.servePrep;
   // 腿部擺動轉向實際位移，人物面向、移動速度與遊戲座標保持獨立。
   const heading=p.visualYaw||0,rx=p.vel.x*Math.cos(heading)-p.vel.z*Math.sin(heading);
   const rz=p.vel.x*Math.sin(heading)+p.vel.z*Math.cos(heading);
@@ -606,6 +659,7 @@ class MotionPlayer{
   }
   if(upperFree)p.chest.quaternion.slerp(this.chest.quaternion,amount);
   p.pelvisRig.position.y=(this.hips.position.y-p.model.position.y)*amount;
+  if(stroke)this.sampleStroke(stroke,speed);
  }
 }
 async function loadMotionPlayers(game){
@@ -613,13 +667,32 @@ async function loadMotionPlayers(game){
   const [{GLTFLoader},{clone},{mergeGeometries}]=await Promise.all([
    import('GLTFLoader'),import('SkeletonUtils'),import('./assets/utils/BufferGeometryUtils.js')
   ]);
-  const asset=await new GLTFLoader().loadAsync('./assets/models/player.glb');
+  const loader=new GLTFLoader();
+  loader.register(parser=>({name:'OptionalStrokeClips',beforeRoot(){
+   for(const [index,def] of (parser.json.animations||[]).entries()){
+    if(!strokeClips.includes(def.name))continue;
+    const clip=Promise.resolve().then(()=>parser.loadAnimation(index)).catch(error=>{
+     console.warn('無法讀取揮拍片段',def.name,error);
+     return new T.AnimationClip(def.name,0,[]);
+    });
+    parser.cache.add('animation:'+index,clip);
+   }
+  }}));
+  const asset=await loader.loadAsync('./assets/models/player.glb');
   const names=['idle','ready','run','split-step','lunge'];
   const clips=names.map(name=>asset.animations.find(clip=>clip.name===name));
   const run=asset.parser.json.animations.find(clip=>clip.name==='run')?.extras?.metresPerSecond;
   if(clips.some(clip=>!clip)||!(run>0))throw Error('Incomplete phase-one clips');
   mergeMotionBody(asset.scene,mergeGeometries);
-  for(const team of game.match.roster)for(const p of team)p.motion=new MotionPlayer(p,game,clone(asset.scene),clips,run);
+  const metadata=new Map(asset.parser.json.animations.map(a=>[a.name,a.extras]));
+  const optional=[];
+  for(const clip of asset.animations){
+   if(!strokeClips.includes(clip.name))continue;
+   const marker=metadata.get(clip.name);
+   if(Number.isInteger(marker?.contactFrame)&&marker.contactFrame>0&&Number.isFinite(marker.fps)&&marker.fps>0&&marker.contactFrame/marker.fps<clip.duration)
+    optional.push({clip,marker});
+  }
+  for(const team of game.match.roster)for(const p of team)p.motion=new MotionPlayer(p,game,clone(asset.scene),clips,run,optional);
   return true;
  }catch(error){console.warn('球員動捕素材未載入，使用原有骨架動畫。',error);return false}
 }
@@ -789,8 +862,10 @@ class Player{
  contactReach(point){const delta=point.clone().sub(this.root.position);const localX=delta.x*this.side;const forward=-delta.z*this.side;const shoulder=v(.235,1.24,0);return v(localX,delta.y-this.jumpHeight(),-forward).distanceTo(shoulder)<1.10&&forward>-.63||point.y<.75&&Math.hypot(delta.x,delta.z)<.64&&forward>-.25}
  // 兩節手臂 IK：接觸瞬間拍面中心與羽球位置對齊（在有效伸展範圍內）。
  alignContact(point){this.root.updateMatrixWorld(true);const arm=this.arms[1],elbow=arm.userData.elbow;
-  const local=this.upperBody.worldToLocal(point.clone()),origin=arm.position.clone(),axis=local.clone().sub(origin);if(axis.length()<.08)return;axis.normalize();
-  const a=elbow.position.length(),b=Math.hypot(.17,.12),reach=local.distanceTo(origin),racketLen=.54;
+  const local=this.upperBody.worldToLocal(point.clone()),origin=arm.position.clone(),axis=local.clone().sub(origin);
+  const a=elbow.position.length(),b=Math.hypot(.17,.12),reach=Math.max(axis.length(),1e-6),racketLen=.54;
+  if(reach<.08&&(this.pounce>0||this.jump>0||this.dive))return;
+  if(reach<=1e-6)axis.set(0,0,-1);else axis.multiplyScalar(1/reach);
   // 以屈肘 12 至 145 度的可達距離解腕部位置，保留擊球時的屈肘餘量。
   const armSpan=degrees=>Math.sqrt(a*a+b*b+2*a*b*Math.cos(T.MathUtils.degToRad(degrees)));
   const wristDist=T.MathUtils.clamp(Math.max(Math.abs(reach-racketLen),.26),armSpan(145),armSpan(12));
@@ -800,14 +875,66 @@ class Player{
   bend.addScaledVector(wristAxis,-bend.dot(wristAxis)).normalize();if(bend.lengthSq()<.001)bend.set(0,0,1).addScaledVector(wristAxis,-wristAxis.z).normalize();
   const along=(a*a+wristDist*wristDist-b*b)/(2*wristDist),height=Math.sqrt(Math.max(0,a*a-along*along));
   const e=origin.clone().addScaledVector(wristAxis,along).addScaledVector(bend,height);
-  arm.quaternion.setFromUnitVectors(elbow.position.clone().normalize(),e.clone().sub(origin).normalize());
-  const fore=wrist.clone().sub(e).normalize().applyQuaternion(arm.quaternion.clone().invert());elbow.quaternion.setFromUnitVectors(v(0,-.17,-.12).normalize(),fore);
+  // 只補「把骨頭轉向目標」的最小旋轉，保留動畫原有的扭轉；否則 IK 姿勢與動畫可能差近 180°，混合時會單幀翻轉。
+  const aim=(q,rest,want)=>q.premultiply(_qt.setFromUnitVectors(rest.clone().applyQuaternion(q).normalize(),want));
+  aim(arm.quaternion,elbow.position.clone().normalize(),e.clone().sub(origin).normalize());
+  const fore=wrist.clone().sub(e).normalize().applyQuaternion(arm.quaternion.clone().invert());aim(elbow.quaternion,v(0,-.17,-.12).normalize(),fore);
   const dir=local.clone().sub(wrist).normalize().applyQuaternion(elbow.quaternion.clone().invert().multiply(arm.quaternion.clone().invert()));
-  this.racket.quaternion.setFromUnitVectors(v(0,1,0),dir);
+  aim(this.racket.quaternion,v(0,1,0),dir.normalize());
  }
  // 接觸瞬間：揮拍停在接觸相位，IK 權重為 1，拍面中心對準羽球。
- impact(kind,point,hand=null){this.flashAt=performance.now();if(kind==='kill'&&!(this.pounce>0)&&!this.dive)this.startPounce(point,'kill');if(kind==='save'&&!this.dive)this.startDive(point);this.swing(kind,point);if(hand!==null)this.backhand=hand;this.stroke=this.strokeDur*(1-CONTACT_AT);this.contactTarget=point.clone();this.pose(0)}
+ impact(kind,point,hand=null){
+  this.flashAt=performance.now();
+  if(kind==='kill'&&!(this.pounce>0)&&!this.dive)this.startPounce(point,'kill');
+  if(kind==='save'&&!this.dive)this.startDive(point);
+  const joints=[this.arms[1],this.arms[1].userData.elbow,this.racket];
+  const before=this.pounce>0||this.dive||this.jump>0?null:joints.map(j=>j.quaternion.clone());
+  const torsoBefore=before&&this.chest.quaternion.clone();
+  const upperBefore=before&&this.upperBody.quaternion.clone();
+  this.swing(kind,point);if(hand!==null)this.backhand=hand;
+  this.stroke=this.strokeDur*(1-CONTACT_AT);this.contactTarget=point.clone();this.pose(0);
+  if(before&&joints.some((j,i)=>j.quaternion.angleTo(before[i])>=.6)&&!this.smoothContact(joints,before,point)&&this.motion?.strokeSample){
+   // A large seek can also turn the torso before the arm has time to follow.
+   const torso=this.chest.quaternion.clone(),upper=this.upperBody.quaternion.clone(),origin=this.upperBody.position.clone();
+   this.chest.quaternion.copy(torsoBefore);
+   this.upperBody.quaternion.copy(upperBefore);
+   this.upperBody.position.copy(origin).applyQuaternion(upper.clone().invert()).applyQuaternion(upperBefore);
+   if(this.smoothContact(joints,before,point)){
+    this.contactOffsets.push({joint:this.chest,offset:torso.invert().multiply(torsoBefore)});
+    this.contactOffsets.push({joint:this.upperBody,offset:upper.invert().multiply(upperBefore)});
+   }else{
+    this.chest.quaternion.copy(torso);this.upperBody.quaternion.copy(upper);this.upperBody.position.copy(origin);
+   }
+  }
+ }
+ smoothContact(joints,before,point){
+  // A direct seek can skip the preparation frames. Search for a nearby
+  // contact pose within the per-joint angular budget, starting at the IK pose.
+  const solved=joints.map(j=>j.quaternion.clone()),tip=v(),toward=v(),correction=new T.Quaternion();
+  const limit=(joint,i)=>{
+   const angle=before[i].angleTo(joint.quaternion);
+   if(angle>.595)joint.quaternion.slerp(before[i],1-.595/angle);
+  };
+  joints.forEach(limit);
+  for(let pass=0;pass<8;pass++){
+   for(let i=2;i>=0;i--){
+    const joint=joints[i];
+    this.racket.localToWorld(tip.set(0,.54,0));
+    joint.worldToLocal(tip).normalize();joint.worldToLocal(toward.copy(point)).normalize();
+    correction.setFromUnitVectors(tip,toward);
+    joint.quaternion.multiply(correction);limit(joint,i);
+   }
+   if(this.racket.localToWorld(tip.set(0,.54,0)).distanceTo(point)<.115){
+    this.contactOffsets=joints.map((joint,i)=>({joint,offset:solved[i].invert().multiply(joint.quaternion)}));
+    return true;
+   }
+  }
+  joints.forEach((j,i)=>j.quaternion.copy(solved[i]));
+  return false;
+ }
  swing(kind='clear',contact=null){
+  this.contactOffsets=null;
+  this.strokeHeight=contact?.y??1.7;this.strokeZ=contact?.z??this.root.position.z;
   this.servePrep=null;this.prepBlend=0;
   if(contact){
    const delta=contact.clone().sub(this.root.position),yaw=this.model.rotation.y;
@@ -924,6 +1051,19 @@ class Player{
     const ia=arm.quaternion.clone(),ie=elbow.quaternion.clone(),ir=this.racket.quaternion.clone();
     arm.quaternion.copy(_qa).slerp(ia,w);elbow.quaternion.copy(_qe).slerp(ie,w);this.racket.quaternion.copy(_qr).slerp(ir,w)}
   }else if(!this.stroke)this.contactTarget=null;
+  if(this.contactOffsets){
+   const age=dur*(1-CONTACT_AT)-this.stroke;
+   if(age>=.06||!this.stroke||this.jump||this.pounce||this.dive)this.contactOffsets=null;
+   else if(age>=0)for(const {joint,offset} of this.contactOffsets){
+    joint.quaternion.multiply(_qr.identity().slerp(offset,1-T.MathUtils.smoothstep(age,0,.06)));
+    if(joint===this.upperBody)this.upperBody.position.copy(this.motion.upperRest).applyQuaternion(joint.quaternion);
+   }
+  }
+  // 安全網：持拍手每幀轉動上限約 72 rad/s（接近頂尖選手前臂旋內速度）。IK 目標與動畫方向接近相反時，
+  // 最短旋轉會在兩側之間跳換，造成單幀翻轉；限速後只會平滑追上，正常揮拍不會碰到這個上限。
+  const held=[this.arms[1],this.arms[1].userData.elbow,this.racket];
+  if(!this.armPrev||!(dt>0))this.armPrev=held.map(j=>j.quaternion.clone());
+  else held.forEach((joint,i)=>{const prev=this.armPrev[i],angle=prev.angleTo(joint.quaternion),max=72*dt;if(angle>max)joint.quaternion.copy(prev.slerp(joint.quaternion,max/angle));prev.copy(joint.quaternion)});
  }
  update(dt,keys,analog=null){
   if(this.dive){const D=this.dive,t=D.t,sp=t<.08?1.5+t/.08*2.2:t<.42?3.7:t<.72?3.7*(1-(t-.42)/.3):0,pos=this.root.position;

@@ -9,10 +9,12 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 /** 以 public/ 為根目錄的靜態伺服器，隨機埠號。 */
-export function serve(root) {
+export function serve(root, files = new Map()) {
   root = path.resolve(root);
   const server = http.createServer((req, res) => {
-    let file = path.join(root, decodeURIComponent(new URL(req.url, 'http://x').pathname));
+    const pathname = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+    if (files.has(pathname)) return res.writeHead(200, { 'content-type': 'model/gltf-binary' }).end(files.get(pathname));
+    let file = path.join(root, pathname);
     if (!file.startsWith(root)) { res.writeHead(403).end(); return; }
     if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, 'index.html');
     fs.readFile(file, (err, data) => {
