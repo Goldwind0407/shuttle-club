@@ -187,7 +187,7 @@ export class TacticsLesson{
   if(this.phase!=='feed'||this.playing)return;
   const p=this.g.player,b=this.g.match.ball.model.position;if(p.dive)return;
   if(kind==='kill'){const t=this.g.match.diveTarget(p);p.swing('save',t);p.startDive(t);this.lastAttempt='飛撲沒救到。';this.pending={kind:'save',ttl:.62,wait:.1};return}
-  if(kind==='smash'&&!(p.pounce>0)&&p.side*b.z>0&&Math.abs(b.z)<2.6&&b.y>1.2){this.lastAttempt=this.g.match.diagnose('kill');p.swing('kill',b);p.startPounce(b,'kill');coach.tap();this.pending={kind:'kill',ttl:.32,wait:.09};return}
+  if(kind==='smash'&&!(p.pounce>0)&&p.side*b.z>0&&Math.abs(b.z)<2.6&&b.y>1.2){this.lastAttempt=this.g.match.diagnose('kill');p.swingTo('kill',b,.09);p.startPounce(b,'kill');coach.tap();this.pending={kind:'kill',ttl:.32,wait:.09};return}
   this.lastAttempt=this.g.match.diagnose(kind);coach.tap();this.pending={kind,ttl:Math.max(.2,trainingPrefs().buffer)};
   // 球已在範圍內：先前揮（拍子後掉→往上甩）再擊球
   if(this.g.match.canPlay(kind)){p.swingTo(kind,this.g.match.ballAhead(SWING_LEAD),SWING_LEAD);this.pending.wait=SWING_LEAD;this.pending.lead=true;this.pending.ttl+=SWING_LEAD;return}

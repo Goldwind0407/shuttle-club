@@ -472,6 +472,59 @@ test('揮拍不是點一下：時機剛好時先前揮再擊球、不多揮空�
   assert.ok(r.serve && r.serve.launched && r.serve.waited >= .1 && r.serve.waited <= .25 && r.serve.tipRange > .3, '發球要先引拍再發出：' + JSON.stringify(r.serve));
 }));
 
+test('全動作連續：12 種擊球與飛撲照實際流程播放，不跳動、不穿地；跳殺在空中擊球', { timeout: 90000 }, () => withPage('all-actions', {}, async page => {
+  const r = await page.eval(async () => {
+    const g = __game; await g.motionReady; g.renderer.setAnimationLoop(null); g.reset(); g.state = 'rally';
+    const p = g.player, m = g.match, none = new Set(), V = p.root.position.constructor;
+    for (const q of m.teams.flat()) if (q !== p) q.root.position.set(9, 0, 9);
+    const acts = {
+      clear: [[0, 5], [.3, 2.4, 4.9], 'clear'], smash: [[0, 5], [.3, 2.4, 4.9], 'smash'], drop: [[0, 5], [.3, 2.4, 4.9], 'drop'], jumpsmash: [[0, 5], [.3, 2.6, 4.9], 'smash'],
+      liftfh: [[0, 2.4], [.5, .6, 1.5], 'clear'], liftbh: [[0, 2.4], [-.55, .6, 1.5], 'clear'], netfh: [[0, 2], [.45, .95, 1], 'drop'], netbh: [[0, 2], [-.45, .95, 1], 'drop'],
+      kill: [[0, 1.5], [.25, 1.95, .6], 'kill'], dive: [[1, 4], [3, .3, 4], 'save'], serveHigh: [[.5, 2.5], [.7, .95, 2.2], 'highServe'], serveLow: [[.5, 2.5], [.7, 1, 2.2], 'lowServe'],
+    };
+    const joints = () => [p.chest, p.upperBody, p.head, ...p.arms, ...p.arms.map(a => a.userData.elbow), p.racket, ...p.legs.flatMap(l => [l.hip, l.knee, l.shoe])];
+    const out = {};
+    for (const [name, [at, c, kind]] of Object.entries(acts)) {
+      const contact = new V(...c), serve = kind.endsWith('Serve'), special = kind === 'kill' || kind === 'save';
+      p.reset(at[1], at[0]); for (let i = 0; i < 30; i++) p.update(1 / 120, none);
+      if (serve) p.servePrep = kind; else if (!special) p.expect = { point: contact, left: .9 };
+      const lead = serve ? 1 : kind === 'kill' ? .09 : .08, T0 = serve ? -.5 : kind === 'kill' ? -.4 : -.9, end = kind === 'save' ? 1.6 : .6;
+      let swung = false, hit = false, prev = null, pop = 0, low = 9, airAtHit = null;
+      for (let t = T0; t < end; t += 1 / 120) {
+        let impactNow = false;
+        if (!swung && t >= (serve ? -.19 : -lead)) { swung = true;
+          if (kind === 'kill') { p.swingTo('kill', contact, .09); p.startPounce(contact, 'kill'); }
+          else if (kind === 'save') { p.swing('save', contact); p.startDive(contact); }
+          else p.swingTo(kind, contact, lead); }
+        if (name === 'jumpsmash' && !p.jump && t >= -.3 && t < -.2) p.startJump(.42);
+        if (!hit && t >= 0) { hit = impactNow = true; airAtHit = p.jumpHeight(); p.impact(kind, contact.clone()); }
+        p.update(1 / 120, none); p.root.updateMatrixWorld(true);
+        const q = joints().map(j => j.quaternion.clone());
+        if (prev && t > T0 + .05 && !impactNow) q.forEach((x, j) => pop = Math.max(pop, x.angleTo(prev[j]))); prev = q;
+        if (kind !== 'save') for (const l of p.legs) low = Math.min(low, l.shoe.getWorldPosition(new V()).y);
+      }
+      out[name] = { pop: +pop.toFixed(2), low: +low.toFixed(3), air: +airAtHit.toFixed(2) };
+      p.expect = null; p.servePrep = null;
+    }
+    // 自動起跳：預計頭頂高處擊球、已到位時，玩家擊球前約 0.3 秒起跳；電腦先決定要殺才跳
+    p.reset(5, 0); for (let i = 0; i < 10; i++) p.update(1 / 120, none);
+    m.over = 0; m.ready = false; m.receiver = p; p.expect = { point: new V(.3, 2.4, 4.9), left: .25 }; m.jumpCheck();
+    const human = p.jump > 0;
+    const ai = m.teams[1][0]; ai.reset(-5, 0); m.receiver = ai; ai.plan = null; ai.expect = { point: new V(-.3, 2.4, -4.9), left: .25 }; m.jumpCheck();
+    const aiPlan = ai.plan?.kind, aiJump = ai.jump > 0;
+    p.reset(3.5, 0); m.receiver = p; p.expect = { point: new V(.3, 1.5, 3.4), left: .25 }; m.jumpCheck(); const lowBall = p.jump > 0;
+    return { out, human, aiPlan, aiJump, lowBall };
+  });
+  for (const [name, a] of Object.entries(r.out)) {
+    assert.ok(a.pop <= .7, `${name}：除了擊球那一格，關節每幀轉動不超過 0.7 rad：` + JSON.stringify(a));
+    if (name !== 'dive') assert.ok(a.low >= .05, `${name}：腳不可踩進地板：` + JSON.stringify(a));
+  }
+  assert.ok(r.out.jumpsmash.air > .3, '跳殺要在空中擊球：' + JSON.stringify(r.out.jumpsmash));
+  assert.ok(r.human, '玩家：頭頂高球到位時自動起跳');
+  assert.ok(r.aiPlan === 'smash' ? r.aiJump : !r.aiJump, '電腦：決定殺球才起跳：' + JSON.stringify(r));
+  assert.ok(!r.lowBall, '低於 2.15 m 的球不起跳');
+}));
+
 test('第三期：飛撲、撲球、跳殺使用實拍；飛撲側倒不穿地，結束後骨盆回正', { timeout: 60000 }, () => withPage('phase3', {}, async page => {
   const r = await page.eval(async () => {
     const g = __game; await g.motionReady; g.renderer.setAnimationLoop(null);

@@ -266,7 +266,7 @@ export class MotionPlayer{
  reset(){
   this.restoreLiftFrame();
   this.releaseStroke();
-  this.blend=1;this.state='idle';this.legMocap=1;this.tail=null;this.player.footwork?.reset();
+  this.blend=1;this.state='idle';this.legMocap=1;this.tail=null;this.fade=null;this.player.footwork?.reset();
   for(const [name,action] of this.actions){
    action.time=0;action.setEffectiveWeight(name==='idle'?1:0);
   }
@@ -309,11 +309,11 @@ export class MotionPlayer{
   this.strokeSample=sample;this.headBase.copy(p.head.quaternion);
   const elapsed=p.strokeDur-p.stroke;
   // 只在開始時淡入；結束後不立刻彈回，由 tail 繼續播隨揮再淡出。
-  const weight=T.MathUtils.smoothstep(p.swingAge??elapsed,0,.05);
+  const weight=p.fromServe&&sample.clip.name.startsWith('serve-')?1:T.MathUtils.smoothstep(p.swingAge??elapsed,0,.05);
   const fromPrep=p.prepClip==='over'?sample.clip.name.startsWith('overhead-'):sample.clip.name===p.prepClip;
   sample.time=captureTime(1-p.stroke/p.strokeDur,sample.clip.duration,sample.marker,fromPrep||p.strokeP0?Math.max(p.strokeStart||0,p.strokeP0?.55:0):0,p.strokeDur,p.strokeP0||0);
-  this.tail={sample,time:sample.time,age:0};
   const legs=legWeight??(speed<.3&&sample.clip.name.startsWith('overhead-')?.5:0);
+  this.tail={sample,time:sample.time,age:0,legs};
   for(const {name,node,curve,leg} of sample.tracks){
    if(leg&&!legs)continue;
    this.rotation.fromArray(curve.evaluate(sample.time));
@@ -329,8 +329,8 @@ export class MotionPlayer{
   // 有實拍飛撲時，遊戲的起身不再跪地，直接站起；實拍的低姿防守在最後 0.2 秒平順地站直。
   const keys=[[0,0],[.30,m.reachFrame],[.45,m.landFrame],[.80,m.riseFrame],[1.35,m.endFrame]];
   let frame=m.endFrame;
-  for(let i=1;i<keys.length;i++)if(t<keys[i][0]){const [t0,f0]=keys[i-1],[t1,f1]=keys[i];frame=f0+(f1-f0)*(t-t0)/(t1-t0);break}
-  const time=Math.min(sample.clip.duration,frame/m.fps),weight=S(t,0,.06)*(1-S(t,1.35,1.55));
+  for(let i=1;i<keys.length;i++)if(t<keys[i][0]){const [t0,f0]=keys[i-1],[t1,f1]=keys[i],u=(t-t0)/(t1-t0);frame=f0+(f1-f0)*(i===1?Math.pow(u,1.4):u);break}
+  const time=Math.min(sample.clip.duration,frame/m.fps),weight=S(t,0,.1)*(1-S(t,1.35,1.55));
   this.strokeSample=sample;this.headBase.copy(p.head.quaternion);sample.time=time;
   for(const {name,node,curve} of sample.tracks){
    this.rotation.fromArray(curve.evaluate(time));
@@ -359,19 +359,25 @@ export class MotionPlayer{
   if(this.diveShown&&!p.dive){
    // 飛撲結束：清掉實拍骨盆留下的側傾與位移（遊戲每幀只重設 y 軸旋轉）
    this.diveShown=false;p.pelvisRig.rotation.x=p.pelvisRig.rotation.z=0;p.pelvisRig.position.set(0,0,0);
+   // 起身後 0.25 秒從飛撲最後一幀的姿勢交叉淡化到一般姿勢，腿不會一幀跳回站姿。
+   if(this.saved)this.fade={age:0,dur:.25,pose:this.saved.map(([n,q])=>[n,q.clone()])};
   }
-  if(p.dive||p.pounce>0||p.jump>0){
+  if(p.dive){
    this.blend=0;p.pelvisRig.position.y=0;
    for(const {toe} of p.legs)toe.quaternion.identity();
-   // 位移、跳起高度與時間仍由遊戲控制（影響能不能救到球），姿勢改用實拍。
-   const dive=p.dive&&this.strokeClips.get('dive');
-   if(dive?.pelvis){this.sampleDive(dive);return}
-   const air=p.stroke&&(p.shot==='kill'||p.shot==='smash')&&this.strokeClips.get(p.shot==='kill'?'net-kill':'overhead-smash');
-   if(air)this.sampleStroke(air,0,1);
+   // 位移與時間仍由遊戲控制（影響能不能救到球），姿勢改用實拍。撲出瞬間手臂從持拍姿勢接過去，不先掉回程序化姿勢。
+   if(p.dive.t<.15&&this.saved)for(const [node,q] of this.saved)node.quaternion.copy(q);
+   const dive=this.strokeClips.get('dive');
+   if(dive?.pelvis)this.sampleDive(dive);
+   this.savePose();
    return;
   }
+  // 騰空（跳起擊球、網前撲球）：高度與時間由遊戲控制；腿用墊步（跳）或弓箭步（撲）的實拍隨騰空進度播放，
+  // 上半身照常走持拍、準備、隨揮、揮拍，揮拍結束時不會在空中突然變回舊姿勢。
+  const airborne=p.pounce>0||p.jump>0;
+  if(airborne)for(const {toe} of p.legs)toe.quaternion.identity();
   const active=this.game.state==='rally'||this.game.state==='lesson'||p.servePrep;
-  const state=p.lunge>0?'lunge':p.split>0?'split-step':speed>.14?'run':active?'ready':'idle';
+  const state=p.jump>0?'split-step':p.pounce>0||p.lunge>0?'lunge':p.split>0?'split-step':speed>.14?'run':active?'ready':'idle';
   const ease=1-Math.exp(-dt*(state==='split-step'?48:22));
   this.blend+=(1-this.blend)*ease;this.state=state;
   // 移動方向（相對身體）：往前且夠快才用實拍跑步；側移、後退用待機的上半身＋程序化步伐，
@@ -387,7 +393,7 @@ export class MotionPlayer{
    action.setEffectiveWeight(weight<.0001?0:weight);
    if(name==='run')action.timeScale=speed/this.runSpeed;
    if(name===state&&action.paused){
-    const phase=name==='lunge'?1-p.lunge/.5:1-p.split/.24;
+    const phase=name==='lunge'?(p.pounce>0?p.pounceAge()/(p.pounceP?.total||.46):1-p.lunge/.5):p.jump>0?1-p.jump/(p.jumpT||.52):1-p.split/.24;
     action.time=captureTime(phase,action.getClip().duration);
    }
   }
@@ -407,7 +413,7 @@ export class MotionPlayer{
    node.quaternion.slerp(this.rotation,leg?amount*this.legMocap:amount);
   }
   if(upperFree)p.chest.quaternion.slerp(this.chest.quaternion,amount);
-  p.pelvisRig.position.y=(this.hips.position.y-p.model.position.y)*amount*this.legMocap;
+  p.pelvisRig.position.y=airborne?0:(this.hips.position.y-p.model.position.y)*amount*this.legMocap;
   // 比賽中拍子一直舉在身前；往前快跑時只舉一半，保留擺臂。弓箭步、發球準備用各自的動作。
   const carryGoal=!upperFree||state==='lunge'||p.servePrep?0:!active?.4:state==='run'?1-.45*runW:1;
   this.carry+=(carryGoal-this.carry)*(1-Math.exp(-dt*10));
@@ -427,9 +433,9 @@ export class MotionPlayer{
    if(w<=0)this.tail=null;
    else{this.tailSample=tail.sample;const time=Math.min(tail.sample.clip.duration,tail.time+tail.age*FOLLOW_RATE);
     for(const {name,node,curve,leg} of tail.sample.tracks){
-     if(leg||name==='Head')continue;
+     if(leg&&!tail.legs)continue;
      this.rotation.fromArray(curve.evaluate(time));if(name==='RHand')this.rotation.multiply(this.grip);
-     node.quaternion.slerp(this.rotation,w*amount);
+     node.quaternion.slerp(this.rotation,w*amount*(leg?tail.legs:1));
      if(name==='UpperBody')node.position.copy(this.upperRest).applyQuaternion(node.quaternion);
     }}
   }
@@ -445,7 +451,15 @@ export class MotionPlayer{
      if(name==='UpperBody')node.position.copy(this.upperRest).applyQuaternion(node.quaternion);
     }
    }
-  if(stroke)this.sampleStroke(stroke,speed);
+  if(stroke)this.sampleStroke(stroke,speed,airborne?(p.jump>0?.45:1):null);
+  if(this.fade){const F=this.fade;F.age+=dt;const w=T.MathUtils.smoothstep(F.age,0,F.dur);
+   if(w>=1)this.fade=null;else for(const [node,q] of F.pose){this.rotation.copy(node.quaternion);node.quaternion.copy(q).slerp(this.rotation,w)}}
+  this.savePose();
+ }
+ // 記下這一幀實際顯示的姿勢：飛撲起撲時從這裡淡入、起身時從這裡淡出。
+ savePose(){const p=this.player;
+  this.saved??=[p.chest,p.upperBody,...p.arms,...p.arms.map(a=>a.userData.elbow),p.racket,...p.legs.flatMap(l=>[l.hip,l.knee,l.shoe])].map(n=>[n,new T.Quaternion()]);
+  for(const [node,q] of this.saved)q.copy(node.quaternion);
  }
 }
 export async function loadMotionPlayers(game){
@@ -630,7 +644,7 @@ export class Player{
  reset(z,x=0){this.motion?.reset();this.visualYaw=this.side<0?Math.PI:0;this.servePrep=null;this.prepBlend=0;this.expect=null;this.prepW=0;this.prepF=.1;this.prepClip='over';this.strokeStart=0;this.swingAge=0;this.root.position.set(x,0,z);this.vel.set(0,0,0);this.target=null;this.phase=0;this.stroke=0;this.split=0;this.jump=0;this.lunge=0;this.pounce=0;this.pounceMode=null;this.dive=null;this.pelvisRig.rotation.x=0;this.contactTarget=null;this.footAnchors=[null,null];this.pose(0)}
  // 低而前方、或需大幅伸展的球以弓箭步上前（持拍腳在前）。
  lowFront(point){const d=point.clone().sub(this.root.position),forward=-d.z*this.side;return point.y<1.15&&(forward>.35||Math.hypot(d.x,d.z)>.72)}
- startJump(){if((this.jump||0)>0)return;this.jump=.52;this.footAnchors=[null,null]}
+ startJump(h=.33){if((this.jump||0)>0)return;this.jumpT=2*Math.sqrt(2*h/9.81);this.jump=this.jumpT;this.footAnchors=[null,null]}
  // 網前撲殺：後腳蹬地向網前撲出（約 1.7 m/s），離地約 15 cm、滯空 0.28 s，持拍腳先落地屈膝緩衝。
  // 撲有兩種：kill＝網前撲殺（向網前撲出約 1.7 m/s、離地約 15 cm、滯空 0.28 s）；
  // dive＝撲救（往球的方向低撲約 2.6 m/s、手臂多搆約 40 cm，落地後 0.5 秒內移動變慢，代價是回位慢）。
@@ -643,7 +657,7 @@ export class Player{
  diving(){return !!this.dive}
  // 可擊球窗口：離地後到剛著地滑行時，拍子在身體前方 0～2.1 m 的低空掃過。
  diveReach(){return this.dive&&this.dive.t>.08&&this.dive.t<.62?this.dive:null}
- jumpHeight(){const t=this.jump||0;return Math.max(0,4.905*t*(.52-t))+this.pounceHeight()}
+ jumpHeight(){const t=this.jump||0;return Math.max(0,4.905*t*((this.jumpT||.52)-t))+this.pounceHeight()}
  prepare(){this.split=.24}
  contactReach(point){const delta=point.clone().sub(this.root.position);const localX=delta.x*this.side;const forward=-delta.z*this.side;const shoulder=v(.235,1.24,0);return v(localX,delta.y-this.jumpHeight(),-forward).distanceTo(shoulder)<1.10&&forward>-.63||point.y<.75&&Math.hypot(delta.x,delta.z)<.64&&forward>-.25}
  // 兩節手臂 IK：接觸瞬間拍面中心與羽球位置對齊（在有效伸展範圍內）。
@@ -728,7 +742,7 @@ export class Player{
  swing(kind='clear',contact=null){
   this.contactOffsets=null;
   this.strokeHeight=contact?.y??1.7;this.strokeZ=contact?.z??this.root.position.z;
-  this.servePrep=null;this.prepBlend=0;
+  this.fromServe=!!this.servePrep;this.servePrep=null;this.prepBlend=0;
   if(contact){
    const delta=contact.clone().sub(this.root.position),yaw=this.model.rotation.y;
    const lateral=delta.x*Math.cos(yaw)-delta.z*Math.sin(yaw);this.backhand=lateral<-.08;
@@ -876,6 +890,8 @@ export class Player{
   else held.forEach((joint,i)=>{const prev=this.armPrev[i],angle=prev.angleTo(joint.quaternion),max=72*dt;if(angle>max)joint.quaternion.copy(prev.slerp(joint.quaternion,max/angle));prev.copy(joint.quaternion)});
   // 實拍腿部接手期間，踩地點跟著顯示的腳走，切回步伐時不會跳。
   if(fw&&dt>0&&(!footFree||this.motion.legMocap>.95))fw.sync();
+  // 地板保護：揮拍、弓箭步、隨揮的實拍腿可能讓腳踩進地板，整個人往上抬回地面。
+  if(this.motion&&!this.dive&&(this.stroke>0||this.lunge>0||this.motion.tail||this.motion.fade)){let low=Infinity;for(const {shoe} of this.legs)low=Math.min(low,shoe.getWorldPosition(_lk).y);if(low<.06)this.pelvisRig.position.y+=.06-low}
   if(this.motion)this.lookAround(dt);
   if(display)this.motion?.correctLiftTorso();
  }
@@ -891,7 +907,7 @@ export class Player{
   const yaw=T.MathUtils.clamp(Math.atan2(-d.x,-d.z),-1.2,1.2),pitch=T.MathUtils.clamp(Math.atan2(d.y,Math.hypot(d.x,d.z)),-.6,.85);
   const max=7*dt,[y0,p0]=this.lookYP;
   this.lookYP[0]=y0+T.MathUtils.clamp(yaw-y0,-max,max);this.lookYP[1]=p0+T.MathUtils.clamp(pitch-p0,-max,max);
-  const k=this.lookW*(this.stroke>0?.3:1);
+  this.lookK=(this.lookK??1)+((this.stroke>0?.3:1)-(this.lookK??1))*(dt>0?1-Math.exp(-dt*12):0);const k=this.lookW*this.lookK;
   head.quaternion.premultiply(_qa.setFromEuler(_le.set(this.lookYP[1]*k,this.lookYP[0]*k,0,'YXZ')));
  }
  update(dt,keys,analog=null){

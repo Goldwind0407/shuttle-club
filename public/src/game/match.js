@@ -125,7 +125,7 @@ export class BadmintonMatch{
    if(!mine){el('shotHelp').textContent=this.receiving!==0?'飛撲太早：對手還在擊球。':'搭檔接球，飛撲也救不到。';return}
    this.lastAttempt='飛撲沒救到：球不在飛撲路線上，或撲得太早／太晚。';this.pending={kind:'save',time:.62,wait:.1};el('shotHelp').textContent='飛撲救球！';return}
   // 殺球鍵遇到網前高於網帶的球＝撲球（net kill）：向網前撲出、騰空下壓。
-  if(kind==='smash'){const b=this.ball.model.position;if(!(me.pounce>0)&&me.side*b.z>0&&Math.abs(b.z)<2.6&&b.y>1.2&&this.receiving===0&&this.receiver===me){me.swing('kill',b);me.startPounce(b,'kill');coach.tap();this.lastAttempt=this.diagnose('kill');this.pending={kind:'kill',time:.32,wait:.09};el('shotHelp').textContent='撲球！';return}}
+  if(kind==='smash'){const b=this.ball.model.position;if(!(me.pounce>0)&&me.side*b.z>0&&Math.abs(b.z)<2.6&&b.y>1.2&&this.receiving===0&&this.receiver===me){me.swingTo('kill',b,.09);me.startPounce(b,'kill');coach.tap();this.lastAttempt=this.diagnose('kill');this.pending={kind:'kill',time:.32,wait:.09};el('shotHelp').textContent='撲球！';return}}
   if(this.receiving!==0)return;if(this.receiver!==this.game.player){el('shotHelp').textContent='搭檔接球，請準備補位。';return;}
   this.lastAttempt=this.diagnose(kind);coach.tap();
   if(kind==='smash'&&this.ball.model.position.y>2.44&&this.ball.model.position.y<2.82&&Math.hypot(this.ball.model.position.x-this.game.player.root.position.x,this.ball.model.position.z-this.game.player.root.position.z)<.95&&trainingPrefs().timing)this.game.player.startJump();if(this.canPlay(kind)){this.lead(kind);return}
@@ -163,11 +163,12 @@ export class BadmintonMatch{
    if(gap>0){if(d<.001)delta.set(1,0,0);else delta.divideScalar(d);b.root.position.addScaledVector(delta,gap*.5);a.root.position.addScaledVector(delta,-gap*.5)}
   }
   this.shotButtons();
+  this.jumpCheck();
   if(this.receiver!==this.game.player){
    const ai=this.receiver;const out=this.ball.fault==='net'||this.call().margin<-.04;
    // AI 撲網時等到騰空後才出拍。
    if(!out&&this.canPlay('clear',ai)&&!(ai.pounce>0&&ai.pounceMode==='kill'&&ai.pounceAge()<.08&&this.canPlay('kill',ai))){
-    const kind=this.aiShot(ai);
+    const plan=ai.plan?.hits===this.hits?ai.plan.kind:null,kind=plan==='smash'&&this.canPlay('smash',ai)?'smash':this.aiShot(ai,plan==null);ai.plan=null;
     this.hit(ai,kind!=='clear',false,kind);return;
    }
    // 有可達截擊點才引拍；揮空不會憑空改變球路。
@@ -192,7 +193,7 @@ export class BadmintonMatch{
   el('matchInfo').textContent=(winner?'紅隊':'藍隊')+'得分 · '+callText+' · '+this.hits+' 拍';
   if(feedback){el('shotHelp').textContent=feedback;el('matchInfo').textContent+='\n'+feedback;}else if(mateMiss){el('shotHelp').textContent='搭檔未能接到這球；你的補位仍依實際跑位評分。';el('matchInfo').textContent+='\n搭檔沒接到這球。';}
   // 死球後保留 1 秒：球落地彈跳、球員收步，回放也錄到這段，再進入下一分。
-  this.over=1;this.overInfo={winner,fault,info:el('matchInfo').textContent};for(const p of this.teams.flat()){p.target=null;p.expect=null}
+  this.over=1;this.overInfo={winner,fault,info:el('matchInfo').textContent};for(const p of this.teams.flat()){p.target=null;p.expect=null;p.plan=null}
  }
  call(){const b=this.ball;return Rules.lineCall(b.to,{single:this.single,serve:['lowServe','highServe'].includes(this.lastKind),serverX:b.from.x,receiverSign:this.receiving===0?1:-1})}
  pointPause(dt){
@@ -207,13 +208,20 @@ export class BadmintonMatch{
   if(!done&&(mode==='all'||mode==='highlight'&&highlight))r.play(true);
  }
  // AI 依擊球點高度與對手站位選球：網前能撲就撲、高點優先下壓、對手退後就吊網前、對手壓前就打深。
- aiShot(ai){
+ // 跳殺：預計在頭頂高處（≥2.15 m）擊球、已到位（離擊球點 0.9 m 內）且沒有在快跑時，擊球前 0.12–0.32 秒起跳（離地 0.42 m），
+ // 在接近最高點時擊球。玩家一定起跳（按什麼球都在空中擊球）；電腦先決定這球要不要殺，要殺才跳（殺球比例不變）。
+ jumpCheck(){const R=this.receiver,ex=R?.expect;if(!ex||this.over||this.ready||R.jump>0||R.pounce>0||R.dive||R.stroke>0)return;
+  if(ex.point.y<2.15||ex.left>.32||ex.left<.12||R.vel.length()>2.6||Math.hypot(ex.point.x-R.root.position.x,ex.point.z-R.root.position.z)>.9)return;
+  // 電腦的決定只對這一拍有效（hits 對得上才算），換人接或下一拍就重新決定。
+  if(R!==this.game.player){if(!R.plan||R.plan.hits!==this.hits){const L=R.side<0?aiLevel():AI_LEVELS.hard,S=L.style||AI_STYLES.balanced;R.plan={hits:this.hits,kind:Math.abs(ex.point.z)>1.65&&ex.point.y>S.smashY&&Math.random()<L.smash?'smash':'none'}}if(R.plan.kind!=='smash')return}
+  R.startJump(.42)}
+ aiShot(ai,allowSmash=true){
   const y=this.ball.model.position.y,r=Math.random(),rivals=this.teams[1-this.receiving],depth=rivals.reduce((a,p)=>a+Math.abs(p.root.position.z),0)/rivals.length;
   if(ai.diving())return 'save';
   const L=ai.side<0?aiLevel():AI_LEVELS.hard;
   if(this.canPlay('kill',ai)&&r<L.kill)return 'kill';
   const S=L.style||AI_STYLES.balanced;
-  if(this.canPlay('smash',ai)&&y>S.smashY&&r<L.smash)return 'smash';
+  if(allowSmash&&this.canPlay('smash',ai)&&y>S.smashY&&r<L.smash)return 'smash';
   if(y>S.dropY&&depth>S.dropAt&&r<L.drop)return 'drop';
   if(depth<3)return 'clear';
   return y>S.dropY&&r<S.lift?'drop':'clear';
