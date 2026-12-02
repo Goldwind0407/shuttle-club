@@ -15,7 +15,8 @@ export const presets={beginner:[true,true,true,true,1],intermediate:[true,true,t
 export const HANDICAP={beginner:{buffer:.8,reach:.25},intermediate:{buffer:.5,reach:.12},practice:{buffer:.25,reach:0},simulation:{buffer:.12,reach:0}};
 export function handicap(){return HANDICAP[el('assistLevel').value]||(el('timingAssist').checked?HANDICAP.intermediate:HANDICAP.simulation)}
 // 對手強度：只影響對手（紅隊），搭檔維持「困難」等級以免拖累玩家。
-export const AI_LEVELS={easy:{speed:2.9,delay:.2,kill:.5,smash:.35,drop:.5,open:.55,width:[1.4,.6],assist:-.6},normal:{speed:3.2,delay:.13,kill:.7,smash:.55,drop:.6,open:.7,width:[1.65,.75],assist:0},hard:{speed:3.4,delay:.08,kill:.85,smash:.7,drop:.65,open:.8,width:[1.85,.85],assist:.3}};
+// read＝每球額外反應時間的平均（秒，指數分佈，殺球與吊球較難讀）；misread＝判斷錯方向、先往反方向起動的機率。
+export const AI_LEVELS={easy:{speed:2.9,delay:.2,read:.12,misread:.14,kill:.5,smash:.35,drop:.5,open:.55,width:[1.4,.6],assist:-.9},normal:{speed:3.2,delay:.13,read:.08,misread:.08,kill:.7,smash:.55,drop:.6,open:.7,width:[1.65,.75],assist:-.3},hard:{speed:3.4,delay:.08,read:.05,misread:.04,kill:.85,smash:.7,drop:.65,open:.8,width:[1.85,.85],assist:.1}};
 // 對手打法：與強度分開，只影響對手（紅隊）。數值是在強度上的調整：機率為倍率、速度與延遲為加減、
 // open＝打向空檔的機率、width＝落點加寬、deep＝高遠球加深、netTight＝網前球貼網、dropY＝可放網／吊球的最低擊球點、
 // lift＝其他情況改打吊球的機率、dropAt＝對手平均站多後面（離網公尺）就吊網前、smashY＝可殺球的最低擊球點、recover＝回位往網前（正）或往後（負）幾公尺。

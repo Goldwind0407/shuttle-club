@@ -4,7 +4,9 @@ import * as Rules from '../rules.js';
 import * as Director from '../replay-director.js';
 import { clamp, contactSound, el, points, v } from './core.js';
 import { single } from './lessons.js';
-import { CONTACT_AT, Player, STROKE_TIME, SWING_LEAD } from './player.js';
+import { CONTACT_AT, Player, SWING_LEAD } from './player.js';
+// 電腦前揮：擊球前 0.13 秒開始揮（比玩家的 0.08 秒長，揮拍看得更完整）。
+const AI_LEAD=.13;
 import { AI_LEVELS, AI_STYLES, pickStyle, aiLevel, coach, isTouch, noKeys, serveContact, shotLabel, shotNames, trainingPrefs } from './prefs.js';
 import { Shuttlecock } from './shuttle.js';
 import { TacticsCoach, coveragePlan, explainPoint, interception, recoveryPlan } from './tactics.js';
@@ -49,8 +51,8 @@ export class BadmintonMatch{
   if(!serve&&hitter===this.game.player){coach.hit(this.ball.model.position.y);if(this.stats)this.stats.hits++}coach.reset();
   this.pending=null;if(hitter.dive&&!serve){kind='save';short=true}
   const side=hitter.side===1?0:1,other=1-side,team=this.teams[other],sign=other?-1:1;let depthSave=0;
-  const S=hitter.side<0?aiLevel().style:null;const depth=sign*(serve?(kind==='lowServe'?2.24:this.single?6.18:5.58):kind==='smash'?3.6+Math.random()*1.65:kind==='kill'?2.6+Math.random()*1.2:short?(S?.netTight?.95+Math.random()*.4:1.1+Math.random()*.65):Math.min(6.45,5.45+Math.random()*.76+(S?.deep||0)));
-  const L=hitter.side<0?aiLevel():AI_LEVELS.hard,width=Math.min(this.single?2.45:2.85,L.width[0]+Math.random()*(this.single?L.width[1]*.7:L.width[1]));
+  const S=hitter.side<0?aiLevel().style:null;const depth=sign*(serve?(kind==='lowServe'?2.24:this.single?6.18:5.58):kind==='smash'?3.6+Math.random()*1.65:kind==='kill'?2.6+Math.random()*1.2:short?(S?.netTight?.95+Math.random()*.4:1.1+Math.random()*.65):Math.min(6.3,5.45+Math.random()*.76+(S?.deep||0)));
+  const L=hitter.side<0?aiLevel():AI_LEVELS.hard,width=Math.min(this.single?2.3:2.75,L.width[0]+Math.random()*(this.single?L.width[1]*.7:L.width[1]));
   const corners=[v(-width,0,depth),v(width,0,depth)];
   // 根據對手此刻的位置選擇較空的一側，讓調動對手有實際效果。
   const space=pos=>Math.min(...team.map(p=>p.root.position.distanceTo(pos)));
@@ -58,9 +60,9 @@ export class BadmintonMatch{
   if(kind==='save'){const b=this.ball.model.position,near=Math.abs(b.z)<2.2&&b.y<1.2;depthSave=sign*(near?1.3+Math.random()*.6:3.8+Math.random()*1.4)}
   let dest=kind==='save'?v((Math.random()*2-1)*1.2,0,depthSave):serve?v(-Math.sign(hitter.root.position.x||1)*1.6,0,depth):corners[Math.random()<L.open?open:1-open];const human=hitter===this.game.player,prefs=human&&!serve?trainingPrefs():null;if(prefs){const choice=el('aimChoice').value;if(prefs.aim===0&&choice==='auto'&&!this.aimPoint)dest.x=hitter.root.position.x;if(choice!=='auto')dest.x=({left:-1.85,center:0,right:1.85})[choice];if(this.aimPoint)dest=this.aimPoint.clone();}
   const start=serve?serveContact(hitter,kind):this.ball.model.position;
-  if(serve)this.game.replay.begin();const incoming=serve?v():this.ball.velocity();if(prefs)this.training.choice(kind,start);hitter.impact(kind,start,prefs&&!prefs.hand?prefs.back:null);this.ball.launch(start,dest,short,kind,serve?null:hitter,false,prefs,incoming);this.game.replay.flight(this.ball);this.game.replay.mark(hitter,kind,this.ball.launchSpeed);contactSound(true);if(hitter===this.game.player)this.lastAttempt=null;this.receiving=other;this.hits++;this.short=short;
+  if(serve)this.game.replay.begin();const incoming=serve?v():this.ball.velocity();if(prefs)this.training.choice(kind,start);hitter.impact(kind,start,prefs&&!prefs.hand?prefs.back:null);this.ball.launch(start,dest,short,kind,serve?null:hitter,false,prefs,incoming);hitter.followThrough(this.ball);this.game.replay.flight(this.ball);this.game.replay.mark(hitter,kind,this.ball.launchSpeed);contactSound(true);if(hitter===this.game.player)this.lastAttempt=null;this.receiving=other;this.hits++;this.short=short;
   const landing=this.ball.to;const candidates=team.map(p=>({p,...interception(this.ball,p,p===this.game.player?0:p.side<0?aiLevel().delay:.08)}));candidates.sort((a,b)=>Number(b.slack>=0)-Number(a.slack>=0)||(a.slack>=0&&b.slack>=0?a.time-b.time:b.slack-a.slack));if(serve&&!this.single){const designated=candidates.find(c=>c.p===this.serveReceiver);if(designated)candidates.splice(0,candidates.length,designated,...candidates.filter(c=>c!==designated))}this.receiver=candidates[0].p;
-  for(const defender of team)defender.prepare();this.delay=team[0].side<0?aiLevel().delay:.08;this.aiSwingStarted=false;this.rescueUsed=false;this.aiIntercept=candidates[0];this.dynamicClock=0;if(this.receiver!==this.game.player)this.receiver.target=candidates[0].target;this.support=null;this.lastHitter=hitter;this.lastKind=kind;
+  for(const defender of team)defender.prepare();this.read(team,kind,serve,landing);this.aiSwingStarted=false;this.aiSwing=null;this.rescueUsed=false;this.aiIntercept=candidates[0];this.dynamicClock=0;if(this.receiver!==this.game.player)this.receiver.target=this.misread?this.misread.guess:candidates[0].target;this.support=null;this.lastHitter=hitter;this.lastKind=kind;
   const plan=recoveryPlan(this.teams[side],hitter,kind,this.ball);if(hitter.side<0){const R=aiLevel().style.recover;if(R)for(const q of plan)q.z=Math.sign(q.z)*clamp(Math.abs(q.z)-R,1.5,5.6)}this.teams[side].forEach((p,i)=>{if(p===this.game.player)this.support=plan[i];else p.target=plan[i]});
   const cover=coveragePlan(team,this.receiver,candidates[0].target);if(cover){if(cover.mate===this.game.player)this.support=cover.cover;else cover.mate.target=cover.cover;}
   this.routeGoal=this.receiver===this.game.player?candidates[0].target:this.support;this.incomingToMe=this.receiving===0&&this.receiver===this.game.player;{const p=this.game.player;/* 反應：要移動超過 1 m 才接得到、而且出手時你是靜止的，才量從出手到開始移動的時間 */this.react=this.incomingToMe&&p.vel.length()<.8&&this.routeGoal&&p.root.position.distanceTo(this.routeGoal)>1?{t:0}:null}this.focus=this.receiver===this.game.player?landing:this.support;
@@ -68,15 +70,17 @@ export class BadmintonMatch{
   this.ready=false;this.shotButtons();this.refreshAssist();el('match').textContent='結束'+this.name;this.captureCheckpoint();this.game.replay.sample(0,true);
  }
  captureCheckpoint(){const b=this.ball,r=this.game.replay;const cp={frame:r.take(),points:b.points,from:b.from.clone(),to:b.to.clone(),duration:b.duration,t:b.t,speedScale:b.speedScale,fault:b.fault,launchSpeed:b.launchSpeed,bounce:b.bounce,turn:b.turn,after:b.after,netCord:b.netCord,receiver:this.receiver,receiving:this.receiving,delay:this.delay,score:this.score.slice(),hits:this.hits,server:this.server,rightCourt:this.rightCourt.slice(),short:this.short,support:this.support?.clone(),focus:this.focus?.clone(),routeGoal:this.routeGoal?.clone(),label:this.label,lastHitter:this.lastHitter,lastKind:this.lastKind,targets:this.teams.flat().map(p=>p.target?.clone()||null)};this.training.active=cp;this.training.checkpoints.push(cp);this.training.checkpoints=this.training.checkpoints.slice(-12)}
- retry(cp){if(!cp)return;const g=this.game,r=g.replay;r.stop();if(g.state==='finished')g.state='rally';r.show(cp.frame,cp.frame,0);const b=this.ball;for(const k of ['points','from','to','duration','t','speedScale','fault','launchSpeed','bounce','turn','after','netCord'])b[k]=cp[k];b.model.visible=true;this.over=0;this.overInfo=null;for(const k of ['receiver','receiving','delay','hits','server','short','support','focus','routeGoal','label','lastHitter','lastKind'])this[k]=cp[k];this.score=cp.score.slice();this.rightCourt=cp.rightCourt?.slice()||[0,0];this.teams.flat().forEach((p,i)=>{p.target=cp.targets[i]?.clone()||null;p.footAnchors=[null,null]});this.ready=false;this.pending=null;this.lastAttempt=null;this.aiSwingStarted=false;this.rescueUsed=false;this.aiIntercept=null;this.dynamicClock=.1;this.training.reset();this.training.retrying=true;this.training.active=cp;this.training.grace=.35;r.begin();r.flight(b);r.sample(0,true);el('score').textContent=this.score.join(' : ');el('format').disabled=true;el('match').textContent='結束'+this.name;this.refreshAssist();this.shotButtons();g.keys.clear();g.stick.set(0,0)}
- dynamic(){const p=this.game.player,team=this.teams[this.receiving];let i=interception(this.ball,this.receiver,Math.max(0,this.delay));if(team.length===2&&this.hits>1&&!this.rescueUsed&&i.slack<-.08){const mate=team.find(x=>x!==this.receiver),alt=interception(this.ball,mate,.06);if(alt.slack>=0&&alt.time>.13){this.receiver=mate;i=alt;this.rescueUsed=true;this.pending=null;this.aiSwingStarted=false;this.label=mate===p?'你接 · 緊急補救':this.receiving===0?'搭檔補救 · 你補位':'回位準備';this.training.newShot()}}if(this.receiver!==p){this.receiver.target=i.target;this.aiIntercept=i;}for(const q of this.teams.flat())q.expect=q===this.receiver&&i.slack>-.3?{point:i.point,left:i.time}:null;const cover=coveragePlan(team,this.receiver,i.target);if(cover){if(cover.mate===p)this.support=cover.cover;else cover.mate.target=cover.cover}if(this.receiver===p){this.routeGoal=i.target;this.focus=this.ball.to}else{this.routeGoal=this.support;this.focus=this.support}this.refreshAssist()}
+ retry(cp){if(!cp)return;const g=this.game,r=g.replay;r.stop();if(g.state==='finished')g.state='rally';r.show(cp.frame,cp.frame,0);const b=this.ball;for(const k of ['points','from','to','duration','t','speedScale','fault','launchSpeed','bounce','turn','after','netCord'])b[k]=cp[k];b.model.visible=true;this.over=0;this.overInfo=null;for(const k of ['receiver','receiving','delay','hits','server','short','support','focus','routeGoal','label','lastHitter','lastKind'])this[k]=cp[k];this.score=cp.score.slice();this.rightCourt=cp.rightCourt?.slice()||[0,0];this.teams.flat().forEach((p,i)=>{p.target=cp.targets[i]?.clone()||null;p.footAnchors=[null,null]});this.ready=false;this.pending=null;this.lastAttempt=null;this.aiSwingStarted=false;this.aiSwing=null;this.misread=null;this.rescueUsed=false;this.aiIntercept=null;this.dynamicClock=.1;this.training.reset();this.training.retrying=true;this.training.active=cp;this.training.grace=.35;r.begin();r.flight(b);r.sample(0,true);el('score').textContent=this.score.join(' : ');el('format').disabled=true;el('match').textContent='結束'+this.name;this.refreshAssist();this.shotButtons();g.keys.clear();g.stick.set(0,0)}
+ dynamic(){const p=this.game.player,team=this.teams[this.receiving],wrong=this.misread&&this.misread.left>0;let i=interception(this.ball,this.receiver,Math.max(0,this.delay,wrong?this.misread.left:0));if(team.length===2&&this.hits>1&&!this.rescueUsed&&i.slack<-.08){const mate=team.find(x=>x!==this.receiver),alt=interception(this.ball,mate,.06);if(alt.slack>=0&&alt.time>.13){this.receiver=mate;i=alt;this.rescueUsed=true;this.pending=null;this.aiSwingStarted=false;this.label=mate===p?'你接 · 緊急補救':this.receiving===0?'搭檔補救 · 你補位':'回位準備';this.training.newShot()}}if(this.receiver!==p){if(!wrong)this.receiver.target=i.target;this.aiIntercept=i;}for(const q of this.teams.flat())q.expect=q===this.receiver&&i.slack>-.3?{point:i.point,left:i.time}:null;const cover=coveragePlan(team,this.receiver,i.target);if(cover){if(cover.mate===p)this.support=cover.cover;else cover.mate.target=cover.cover}if(this.receiver===p){this.routeGoal=i.target;this.focus=this.ball.to}else{this.routeGoal=this.support;this.focus=this.support}this.refreshAssist()}
  refreshAssist(){
   if(this.game.state!=='rally')return;
   const active=!!this.focus&&!this.ready,receive=this.receiver===this.game.player,a=trainingPrefs();this.game.court.goal.visible=this.assist&&a.landing&&active&&receive;this.game.court.cover.visible=this.assist&&a.position&&active&&!!this.routeGoal;
   if(!active)return;
+  // 來球會出界：落點圈變紅，可以不接（接了就算你的回球，不算對方出界）。
+  const outCall=receive&&this.ball.fault!=='net'&&!this.call().in;this.game.court.goal.material.color.setHex(outCall?0xff6a55:0xcefa69);
   this.game.court.goal.position.set(this.focus.x,.03,this.focus.z);this.game.court.cover.position.set((this.routeGoal||this.focus).x,.025,(this.routeGoal||this.focus).z);
   if(!this.assist||!a.position){el('matchInfo').textContent='回合進行中 · '+this.hits+' 拍';return}
-  if(this.receiving===0){el('matchInfo').textContent=this.receiver===this.game.player?'你接球 · 移向藍色截擊區，黃圈是落點。':'搭檔接球，移向藍色區域補位。';return}
+  if(this.receiving===0){el('matchInfo').textContent=this.receiver===this.game.player?(outCall?'這球會出界（紅圈），可以不接。':'你接球 · 移向藍色截擊區，黃圈是落點。'):'搭檔接球，移向藍色區域補位。';return}
   el('matchInfo').textContent=this.single?'回到準備區，留意直線回球。':this.short?'前場封網，後場準備接挑球。':'挑高後左右分工，準備防守。';
  }
  shotButtons(){
@@ -145,7 +149,7 @@ export class BadmintonMatch{
    return;
   }
   if(this.over>0){this.pointPause(dt);return}
-  this.ball.update(dt);this.delay-=dt;coach.tick(dt,this.receiving===0&&this.receiver===this.game.player&&this.canPlay('clear'));if(this.react){this.react.t+=dt;if(this.game.player.vel.length()>1||this.react.t>1.2){this.stats?.reaction.push(Math.min(1.2,this.react.t));this.react=null}}if(this.pending)this.game.player.contactTarget=this.ball.model.position.clone();
+  this.ball.update(dt);this.delay-=dt;coach.tick(dt,this.receiving===0&&this.receiver===this.game.player&&this.canPlay('clear'));if(this.react){this.react.t+=dt;if(this.game.player.vel.length()>1||this.react.t>1.2){this.stats?.reaction.push(Math.min(1.2,this.react.t));this.react=null}}if(this.pending){const P=this.pending;this.game.player.contactTarget=P.lead&&P.wait>0?this.ballAhead(P.wait):this.ball.model.position.clone()}
   if(el('footworkOnly').checked&&this.receiving===0&&this.receiver===this.game.player&&this.canPlay('clear')){this.strike(this.canPlay('kill')?'kill':this.canPlay('smash')?'smash':'clear');return}
   if(this.pending){
    this.pending.time-=dt;if(this.pending.wait>0)this.pending.wait-=dt;
@@ -163,20 +167,29 @@ export class BadmintonMatch{
    if(gap>0){if(d<.001)delta.set(1,0,0);else delta.divideScalar(d);b.root.position.addScaledVector(delta,gap*.5);a.root.position.addScaledVector(delta,-gap*.5)}
   }
   this.shotButtons();
+  if(this.misread&&this.misread.left>0){this.misread.left-=dt;if(this.misread.left<=0)this.dynamicClock=.1}
+  if(this.delay<=0&&this.delay+dt>0)this.dynamicClock=.1;
   this.jumpCheck();
   if(this.receiver!==this.game.player){
    const ai=this.receiver;const out=this.ball.fault==='net'||this.call().margin<-.04;
-   // AI 撲網時等到騰空後才出拍。
-   if(!out&&this.canPlay('clear',ai)&&!(ai.pounce>0&&ai.pounceMode==='kill'&&ai.pounceAge()<.08&&this.canPlay('kill',ai))){
-    const plan=ai.plan?.hits===this.hits?ai.plan.kind:null,kind=plan==='smash'&&this.canPlay('smash',ai)?'smash':this.aiShot(ai,plan==null);ai.plan=null;
+   // 電腦也先前揮：球快進入可擊範圍時先決定球種、開始揮拍，揮拍相位到擊球點才擊球（球快離開範圍就提早），
+   // 揮拍和球飛出去的時間對得上。撲球多留一點時間讓身體先撲出去。飛撲中搆到球就直接救。
+   if(!out&&ai.dive&&this.canPlay('clear',ai)){this.aiSwing=null;this.hit(ai,true,false,'save');return}
+   let S=this.aiSwing;if(S&&(S.player!==ai||S.hits!==this.hits||S.wait<-.3))S=this.aiSwing=null;if(S)S.wait-=dt;
+   const now=!out&&this.canPlay('clear',ai);
+   if(!out&&!S&&!ai.dive&&this.delay<=0&&(now||this.canPlayAhead('clear',AI_LEAD,ai))){
+    let lead=AI_LEAD;if(now)for(lead=.03;lead<AI_LEAD&&this.canPlayAhead('clear',lead+.02,ai);lead+=.02);
+    const kind=this.aiChoose(ai,lead);if(kind==='kill'&&!now)lead=Math.max(lead,.16);
+    const point=this.ballAhead(lead);ai.swingTo(kind,point,lead);if(kind==='kill'&&!(ai.pounce>0))ai.startPounce(point,'kill');
+    S=this.aiSwing={player:ai,hits:this.hits,kind,wait:lead};this.aiSwingStarted=true;
+   }
+   if(S&&now&&(S.wait<=0||!this.canPlayAhead('clear',dt*1.5,ai))){
+    const kind=this.canPlay(S.kind,ai)?S.kind:S.kind==='drop'?'drop':'clear';this.aiSwing=null;ai.plan=null;
     this.hit(ai,kind!=='clear',false,kind);return;
    }
-   // 有可達截擊點才引拍；揮空不會憑空改變球路。
-   const plan=this.aiIntercept,remaining=plan?(plan.index/(this.ball.points.length-1)-this.ball.t)*this.ball.duration/this.ball.speedScale:Infinity;
-   const killLike=plan&&plan.point.y>=1.5&&Math.abs(plan.point.z)<2.12;
-   if(!out&&!this.aiSwingStarted&&this.delay<=0&&plan&&plan.slack>=0&&remaining>=0&&remaining<(killLike?.2:STROKE_TIME.clear*CONTACT_AT)){this.aiSwingStarted=true;ai.swing(killLike?'kill':'clear',plan.point);if(killLike)ai.startPounce(plan.point,'kill')}
    // 低球差一點搆不到（飛撲可多搆約 1 m）就飛撲救球，而不是直接放棄。
-   else if(!out&&!this.aiSwingStarted&&this.delay<=0&&plan&&plan.slack<0&&plan.slack>-.4&&plan.point.y<1.1&&remaining>.15&&remaining<.42){this.aiSwingStarted=true;ai.swing('save',plan.point);ai.startDive(plan.point)}
+   const plan=this.aiIntercept,remaining=plan?(plan.index/(this.ball.points.length-1)-this.ball.t)*this.ball.duration/this.ball.speedScale:Infinity;
+   if(!out&&!S&&!this.aiSwingStarted&&this.delay<=0&&plan&&plan.slack<0&&plan.slack>-.4&&plan.point.y<1.1&&remaining>.15&&remaining<.42){this.aiSwingStarted=true;ai.swing('save',plan.point);ai.startDive(plan.point)}
   }
   if(this.ball.t<1)return;
   const call=this.call(),fault=this.ball.fault==='net'||!call.in;
@@ -215,6 +228,23 @@ export class BadmintonMatch{
   // 電腦的決定只對這一拍有效（hits 對得上才算），換人接或下一拍就重新決定。
   if(R!==this.game.player){if(!R.plan||R.plan.hits!==this.hits){const L=R.side<0?aiLevel():AI_LEVELS.hard,S=L.style||AI_STYLES.balanced;R.plan={hits:this.hits,kind:Math.abs(ex.point.z)>1.65&&ex.point.y>S.smashY&&Math.random()<L.smash?'smash':'none'}}if(R.plan.kind!=='smash')return}
   R.startJump(.42)}
+ /** 反應：電腦每一球的反應時間不同（指數分佈，殺球、吊球較難讀），偶爾判斷錯方向先往反方向起動 0.18–0.3 秒。搭檔（藍隊）固定 0.08 秒。 */
+ read(team,kind,serve,landing){
+  const ai=team[0].side<0,L=aiLevel();this.misread=null;
+  if(!ai){this.delay=.08;return}
+  const hard=kind==='smash'||kind==='kill'?1.3:kind==='drop'?1.5:1;
+  this.delay=L.delay+(serve?0:-Math.log(1-Math.random())*L.read*hard);
+  if(!serve&&Math.random()<L.misread*(kind==='drop'||kind==='smash'?1.5:1)){
+   // 猜錯：以為是深球卻是短球（或相反），左右也猜反。
+   const side=team[0].side,deep=Math.abs(landing.z)>3.4;
+   this.misread={left:this.delay+.18+Math.random()*.12,guess:v(clamp(-landing.x*.7,-2.4,2.4),0,side*(deep?2.0:4.7))};
+  }
+ }
+ /** 電腦在 ahead 秒後的位置擊球會選什麼球種（把球暫時移到那個位置再判斷）。 */
+ aiChoose(ai,ahead){const b=this.ball,m=b.model.position,t=b.t,keep=m.clone(),tau=Math.min(b.duration,t*b.duration+ahead*b.speedScale);
+  b.positionAt(b,tau,m);b.t=tau/b.duration;
+  const plan=ai.plan?.hits===this.hits?ai.plan.kind:null,kind=plan==='smash'&&this.canPlay('smash',ai)?'smash':this.aiShot(ai,plan==null);
+  b.t=t;m.copy(keep);return kind}
  aiShot(ai,allowSmash=true){
   const y=this.ball.model.position.y,r=Math.random(),rivals=this.teams[1-this.receiving],depth=rivals.reduce((a,p)=>a+Math.abs(p.root.position.z),0)/rivals.length;
   if(ai.diving())return 'save';

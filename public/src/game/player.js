@@ -18,6 +18,10 @@ export const strokes={
 export const STROKE_TIME={save:.30,smash:.30,kill:.32,clear:.36,drop:.34,highServe:.44,lowServe:.30};
 // 前揮：按下時球已在可擊範圍內，先用這段時間播「拍子後掉→往上甩」再擊球，揮拍才不會像點一下。
 export const SWING_LEAD=.08;
+// 甩腕（前臂旋內＋手腕）：擊球瞬間拍頭最快、穿過球往出球方向走。[幅度 rad, 時間常數 s, 出球仰角 rad]；
+// 角度 θ(t)=A·tanh(t/τ)：擊球前拍頭在球後方、擊球時剛好在球上、擊球後甩向出球方向，角速度在擊球那一刻最大。
+export const WHIP={smash:[1.25,.022,-.2],kill:[.9,.02,-.25],clear:[1,.028,.75],lift:[.9,.03,.9],drop:[.7,.035,.15],net:[.3,.05,.6],save:[.6,.03,.8],highServe:[.9,.03,.8],lowServe:[.25,.05,.25]};
+const _wa=new T.Vector3(),_ws=new T.Vector3(),_wl=new T.Vector3(),_wq=new T.Quaternion(),_wp=new T.Quaternion();
 export const _lk=new T.Vector3(),_le=new T.Euler(),_lm=new T.Matrix4(),PREP_R=['Chest','UpperBody','RArm','RElbow','RHand'],PREP_L=['LArm','LElbow'],PREP_LOW=[...PREP_R,...PREP_L];
 export const CONTACT_AT=.43,_qt=new T.Quaternion(),_up=v(0,1,0),_qa=new T.Quaternion(),_qe=new T.Quaternion(),_qr=new T.Quaternion();
 export const hairStyles={crop:'俐落短髮',sweep:'側分',curls:'短捲髮',bob:'短鮑伯',pony:'高馬尾',bun:'丸子頭'};
@@ -641,7 +645,7 @@ export class Player{
    lock(0,.163,.104,.094,.092,.088);
   }
  }
- reset(z,x=0){this.motion?.reset();this.visualYaw=this.side<0?Math.PI:0;this.servePrep=null;this.prepBlend=0;this.expect=null;this.prepW=0;this.prepF=.1;this.prepClip='over';this.strokeStart=0;this.swingAge=0;this.root.position.set(x,0,z);this.vel.set(0,0,0);this.target=null;this.phase=0;this.stroke=0;this.split=0;this.jump=0;this.lunge=0;this.pounce=0;this.pounceMode=null;this.dive=null;this.pelvisRig.rotation.x=0;this.contactTarget=null;this.footAnchors=[null,null];this.pose(0)}
+ reset(z,x=0){this.motion?.reset();this.whip=null;this.visualYaw=this.side<0?Math.PI:0;this.servePrep=null;this.prepBlend=0;this.expect=null;this.prepW=0;this.prepF=.1;this.prepClip='over';this.strokeStart=0;this.swingAge=0;this.root.position.set(x,0,z);this.vel.set(0,0,0);this.target=null;this.phase=0;this.stroke=0;this.split=0;this.jump=0;this.lunge=0;this.pounce=0;this.pounceMode=null;this.dive=null;this.pelvisRig.rotation.x=0;this.contactTarget=null;this.footAnchors=[null,null];this.pose(0)}
  // 低而前方、或需大幅伸展的球以弓箭步上前（持拍腳在前）。
  lowFront(point){const d=point.clone().sub(this.root.position),forward=-d.z*this.side;return point.y<1.15&&(forward>.35||Math.hypot(d.x,d.z)>.72)}
  startJump(h=.33){if((this.jump||0)>0)return;this.jumpT=2*Math.sqrt(2*h/9.81);this.jump=this.jumpT;this.footAnchors=[null,null]}
@@ -695,7 +699,9 @@ export class Player{
   const upperBefore=before&&this.upperBody.quaternion.clone();
   // 已經在揮同一種球、擊球點高度差不多：沿用揮拍開始時選的片段，不在擊球瞬間換片段。
   const age=this.stroke>0?this.swingAge:null,keep=age!=null&&this.shot===kind&&Math.abs(point.y-this.strokeHeight)<.35?[this.strokeHeight,this.strokeZ]:null;
+  const whip=this.stroke>0?this.whip:null;
   this.swing(kind,point);if(hand!==null)this.backhand=hand;if(age!=null)this.swingAge=age;if(keep)[this.strokeHeight,this.strokeZ]=keep;
+  if(whip&&this.whip)Object.assign(this.whip,{age:whip.age,lead:whip.lead});if(this.whip)this.whip.t=0;
   this.stroke=this.strokeDur*(1-CONTACT_AT);this.contactTarget=point.clone();this.pose(0,false);
   if(before&&joints.some((j,i)=>j.quaternion.angleTo(before[i])>=.6)&&!this.smoothContact(joints,before,point)&&this.motion?.strokeSample){
    // A large seek can also turn the torso before the arm has time to follow.
@@ -738,7 +744,23 @@ export class Player{
   return false;
  }
  /** 揮拍並讓擊球相位在 lead 秒後到達（前揮）；lead 最多是整段引拍時間。 */
- swingTo(kind,contact,lead){this.swing(kind,contact);this.stroke=this.strokeDur*(1-CONTACT_AT)+Math.min(lead,this.strokeDur*CONTACT_AT);this.strokeP0=1-this.stroke/this.strokeDur}
+ swingTo(kind,contact,lead){this.swing(kind,contact);this.stroke=this.strokeDur*(1-CONTACT_AT)+Math.min(lead,this.strokeDur*CONTACT_AT);this.strokeP0=1-this.stroke/this.strokeDur;const toContact=this.stroke-this.strokeDur*(1-CONTACT_AT);this.whip.t=-toContact;this.whip.lead=toContact}
+ /** 擊球後依羽球實際飛出的方向甩拍（擊球前用球種的預估方向）。 */
+ followThrough(ball){const pts=ball?.points;if(!this.whip||!pts||pts.length<2)return;const d=pts[Math.min(6,pts.length-1)].clone().sub(pts[0]);if(d.lengthSq()>1e-8)this.whip.dir=d.normalize()}
+ // 甩腕疊加在實拍與 IK 之後：繞「拍桿×出球方向」轉，手腕占 65%、前臂占 35%；擊球那一幀角度為 0，所以 IK 對準的接觸點不變。
+ applyWhip(){const W=this.whip;if(!W)return;
+  const [A,tau,pitch]=W.spec,t=W.t,env=T.MathUtils.smoothstep(W.age,0,Math.min(.06,Math.max(.02,W.lead)))*(1-T.MathUtils.smoothstep(t,.07,.26));
+  // 擊球前只往後扣一半（從擊球前 0.1 秒才開始扣）：提早擊球時拍子不必一幀轉回很大的角度；擊球後才整個甩出去。
+  if(env<=.001)return;const theta=(t<0?.55*T.MathUtils.smoothstep(t,-.1,-.04):1)*A*Math.tanh(t/tau)*env;if(Math.abs(theta)<1e-4)return;
+  // 擊球前還不知道球會怎麼飛：朝對方場地中央、依球種的仰角估計。
+  let dir=W.dir;if(!dir){const c=this.contactTarget||this.root.position;dir=_wa.set(-c.x*.3,0,-this.side*4-c.z).normalize();dir.multiplyScalar(Math.cos(pitch)).setY(Math.sin(pitch))}
+  const axis=_ws.set(0,1,0).applyQuaternion(this.racket.getWorldQuaternion(_wq)).cross(dir),len=axis.length();if(len<.05)return;axis.multiplyScalar(1/len);
+  const k=Math.min(1,len/.3);
+  for(const [joint,share] of [[this.arms[1].userData.elbow,.35],[this.racket,.65]]){
+   joint.parent.getWorldQuaternion(_wp);_wl.copy(axis).applyQuaternion(_wp.invert());
+   joint.quaternion.premultiply(_wq.setFromAxisAngle(_wl,theta*share*k));
+  }
+ }
  swing(kind='clear',contact=null){
   this.contactOffsets=null;
   this.strokeHeight=contact?.y??1.7;this.strokeZ=contact?.z??this.root.position.z;
@@ -749,7 +771,8 @@ export class Player{
    if((this.prepW||0)>.25&&this.prepClip!=='over'&&Math.abs(lateral)<.3)this.backhand=this.prepClip==='lift-bh';
    this.contactTarget=contact.clone();if(this.lowFront(contact)&&!(this.lunge>0)){this.lunge=.5;this.lungePoint=contact.clone()}
   }else{this.backhand=false;this.contactTarget=null}
-  this.shot=kind===true?'drop':kind===false?'clear':kind;this.strokeDur=STROKE_TIME[this.shot]||.36;this.swingAge=0;this.strokeP0=0;this.strokeStart=(this.prepW||0)>.25?(this.prepClip!=='over'||this.shot==='smash'?this.prepF:.45)*Math.min(1,this.prepW/.7):0;this.stroke=this.strokeDur;this.soft=this.shot==='drop'||this.shot==='kill'}
+  this.shot=kind===true?'drop':kind===false?'clear':kind;this.strokeDur=STROKE_TIME[this.shot]||.36;
+  {const low=(contact?.y??1.7)<1.3,key=this.shot==='clear'&&low?'lift':this.shot==='drop'&&low?'net':this.shot;this.whip={spec:WHIP[key]||WHIP.clear,t:-this.strokeDur*CONTACT_AT,age:0,lead:this.strokeDur*CONTACT_AT,dir:null}}this.swingAge=0;this.strokeP0=0;this.strokeStart=(this.prepW||0)>.25?(this.prepClip!=='over'||this.shot==='smash'?this.prepF:.45)*Math.min(1,this.prepW/.7):0;this.stroke=this.strokeDur;this.soft=this.shot==='drop'||this.shot==='kill'}
  pose(dt,display=true){
   this.motion?.restoreLiftFrame();
   if(this.motion)this.head.quaternion.identity();
@@ -883,6 +906,9 @@ export class Player{
     if(joint===this.upperBody)this.upperBody.position.copy(this.motion.upperRest).applyQuaternion(joint.quaternion);
    }
   }
+  // 甩腕：揮拍期間時間跟揮拍相位同步，揮完後繼續計時到淡出。
+  if(this.whip){const W=this.whip;if(dt>0)W.age+=dt;if(this.stroke>0)W.t=this.strokeDur*(1-CONTACT_AT)-this.stroke;else if(dt>0)W.t+=dt;
+   if(W.t>.3||this.dive&&W.spec!==WHIP.save)this.whip=null;else this.applyWhip()}
   // 安全網：持拍手每幀轉動上限約 72 rad/s（接近頂尖選手前臂旋內速度）。IK 目標與動畫方向接近相反時，
   // 最短旋轉會在兩側之間跳換，造成單幀翻轉；限速後只會平滑追上，正常揮拍不會碰到這個上限。
   const held=[this.arms[1],this.arms[1].userData.elbow,this.racket];

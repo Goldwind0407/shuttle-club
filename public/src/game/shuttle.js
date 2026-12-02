@@ -8,6 +8,9 @@ import { aiLevel, trainingPrefs } from './prefs.js';
 import { reachAt } from './tactics.js';
 
 export const _q=new T.Quaternion(),_look=v();
+// 手動拍面的基準：往正前方這個深度（離網公尺）的標準出球；拍面仰角、方向、力道滑桿是在這個基準上調整。
+// 以前用固定的速度與角度，不管站在哪裡都一樣，預設值下從後場吊球、殺球常常打不過網。
+export const MANUAL_DEPTH={clear:()=>5.6,drop:y=>y>1.5?1.6:1.3,smash:()=>4.2,kill:()=>3,save:()=>3.8};
 export const SHUTTLE_VISUAL_SCALE={mobileLandscape:1.8,desktop:1.3};
 export function shuttleGeometry(parent){
  const white=mat(0xfffcf1),belt=mat(0x294e5e);
@@ -44,26 +47,31 @@ export class Shuttlecock{
  }
  launch(from,to,short,kind,player=null,airTarget=false,prefs=null,incoming=v(),noError=false){
   const start=from.clone(),aim=to.clone();
+  // 失誤倍率：伸展、低點、跑動、飛撲出拍都會放大出球偏差；落點輔助最多減半。跳殺、撲球是自動的預定動作，不算跑動或騰空失衡。
+  this.errorScale=0;const errs=player&&!airTarget&&!noError;
+  if(errs){const off=start.clone().sub(player.root.position),assist=prefs?prefs.aim:player.isHuman?trainingPrefs().aim:player.side<0?aiLevel().assist:.3;
+   this.errorScale=Phys.errorScale({stretch:Math.hypot(off.x,off.z)-.65,low:Phys.lowContact(kind,start.y),speed:player.pounce>0?0:player.vel.length(),airborne:!!player.diving?.(),assist});
+   // 瞄準偏差（深度、左右）：出界主要來自這裡。
+   const a=Phys.aimError(kind,this.errorScale),d=v(aim.x-start.x,0,aim.z-start.z);if(d.lengthSq()>1e-6){d.normalize();aim.x+=d.x*a.depth-d.z*a.side;aim.z+=d.z*a.depth+d.x*a.side}}
   const solved=Phys.solveLaunch(start.toArray(),aim.toArray(),kind,airTarget);
   let u=solved.u,w=solved.w;const dir=v(solved.dir[0],0,solved.dir[1]),time=solved.time;
   if(player){
    const offset=start.clone().sub(player.root.position);
    const stretch=Math.max(0,Math.hypot(offset.x,offset.z)-.65);
-   u*=1-.12*stretch;u+=player.vel.dot(dir)*.35;
+   // 跑動與伸展對出球速度的影響：大力球（高遠、殺球）明顯；吊球、放網是控制球，球員會自己收力，只受一點影響，
+   // 否則邊退邊放網會少掉兩成速度，幾乎每球都掛網。
+   const touch=kind==='drop';u*=1-(touch?.04:.12)*stretch;u+=player.vel.dot(dir)*(touch?.08:.35);
    w+=player.vel.z*player.side*.12;
    // 高、低擊球點與伸展程度影響出球，不再強行將偏差拉回目標。
    if(kind==='smash')w-=Math.max(0,2.28-start.y)*2.5;
    if(kind==='kill')w-=Math.max(0,1.9-start.y)*1.6;
   }
   // 接觸模型：拍面法向衝量，回彈係數近似 0.48；以實際入射速度計算出射。
-  if(prefs&&!airTarget){const solvedV=dir.clone().multiplyScalar(u).setY(w);const nominal={clear:[27,43],drop:[13,18],kill:[12,-8],smash:[52,-6],save:[20,48]}[kind]||[25,35];const heading=Math.atan2(dir.x,-dir.z)+prefs.yaw;const pitch=nominal[1]*Math.PI/180+prefs.pitch;const manual=v(Math.sin(heading)*Math.cos(pitch),Math.sin(pitch),-Math.cos(heading)*Math.cos(pitch)).multiplyScalar(nominal[0]*prefs.power/.7);const desired=manual.lerp(solvedV,prefs.aim);const normal=desired.clone().sub(incoming).normalize();const restitution=.48;const offset=start.clone().sub(player.root.position);const reachPenalty=clamp((Math.hypot(offset.x,offset.z)-.60)*.25,0,.16);const wrongHand=!prefs.hand&&player.backhand!==(offset.x*player.side<-.08);const racketSpeed=(desired.dot(normal)+restitution*incoming.dot(normal))/(1+restitution);const effective=racketSpeed*(1-reachPenalty)*(wrongHand?.72:1);const impulse=Math.max(0,(1+restitution)*(effective-incoming.dot(normal)));const outgoing=incoming.clone().addScaledVector(normal,impulse);u=Math.hypot(outgoing.x,outgoing.z);w=outgoing.y;dir.set(outgoing.x,0,outgoing.z).normalize();this.contact={normal:normal.clone(),racketSpeed:effective,incoming:incoming.length(),outgoing:outgoing.length()};player.root.updateMatrixWorld(true);const worldQ=player.racket.getWorldQuaternion(new T.Quaternion()),shaft=v(0,1,0).applyQuaternion(worldQ),face=v(0,0,1).applyQuaternion(worldQ),projected=normal.clone().addScaledVector(shaft,-normal.dot(shaft));if(projected.lengthSq()>.001){projected.normalize();const angle=Math.atan2(shaft.dot(face.clone().cross(projected)),face.dot(projected));player.racket.rotateY(angle)}}
+  if(prefs&&!airTarget){const solvedV=dir.clone().multiplyScalar(u).setY(w);const fwd=Math.sign(aim.z-start.z)||-Math.sign(start.z||1),std=Phys.solveLaunch(start.toArray(),[start.x*.5,0,fwd*(MANUAL_DEPTH[kind]?.(start.y)??4)],kind);const heading=Math.atan2(std.dir[0],-std.dir[1])+prefs.yaw;const pitch=Math.atan2(std.w,std.u)+prefs.pitch;const manual=v(Math.sin(heading)*Math.cos(pitch),Math.sin(pitch),-Math.cos(heading)*Math.cos(pitch)).multiplyScalar(Math.hypot(std.u,std.w)*prefs.power/.7);const desired=manual.lerp(solvedV,prefs.aim);const normal=desired.clone().sub(incoming).normalize();const restitution=.48;const offset=start.clone().sub(player.root.position);const reachPenalty=clamp((Math.hypot(offset.x,offset.z)-.60)*.25,0,.16);const wrongHand=!prefs.hand&&player.backhand!==(offset.x*player.side<-.08);const racketSpeed=(desired.dot(normal)+restitution*incoming.dot(normal))/(1+restitution);const effective=racketSpeed*(1-reachPenalty)*(wrongHand?.72:1);const impulse=Math.max(0,(1+restitution)*(effective-incoming.dot(normal)));const outgoing=incoming.clone().addScaledVector(normal,impulse);u=Math.hypot(outgoing.x,outgoing.z);w=outgoing.y;dir.set(outgoing.x,0,outgoing.z).normalize();this.contact={normal:normal.clone(),racketSpeed:effective,incoming:incoming.length(),outgoing:outgoing.length()};player.root.updateMatrixWorld(true);const worldQ=player.racket.getWorldQuaternion(new T.Quaternion()),shaft=v(0,1,0).applyQuaternion(worldQ),face=v(0,0,1).applyQuaternion(worldQ),projected=normal.clone().addScaledVector(shaft,-normal.dot(shaft));if(projected.lengthSq()>.001){projected.normalize();const angle=Math.atan2(shaft.dot(face.clone().cross(projected)),face.dot(projected));player.racket.rotateY(angle)}}
   const cap=Phys.SPEED_CAP[kind]||85;
   const factor=Math.min(1,cap/Math.hypot(u,w));u*=factor;w*=factor;
-  // 擊球失誤：伸展、低點、跑動、騰空出拍都會放大出球偏差；落點輔助最多減半。偏差後由物理決定是否掛網或出界。
-  this.errorScale=0;
-  if(player&&!airTarget&&!noError){const off=start.clone().sub(player.root.position),assist=prefs?prefs.aim:player.isHuman?trainingPrefs().aim:player.side<0?aiLevel().assist:.3;
-   this.errorScale=Phys.errorScale({stretch:Math.hypot(off.x,off.z)-.65,low:Phys.lowContact(kind,start.y),speed:player.vel.length(),airborne:player.jumpHeight()>.03||player.diving?.(),assist});
-   const e=Phys.applyShotError({u,w,dir:[dir.x,dir.z]},kind,this.errorScale);u=e.u;w=e.w;dir.set(e.dir[0],0,e.dir[1]).normalize()}
+  // 出手偏差（速度、上下、方向）：偏差後由物理決定是否掛網或出界。
+  if(errs){const e=Phys.applyShotError({u,w,dir:[dir.x,dir.z]},kind,this.errorScale);u=e.u;w=e.w;dir.set(e.dir[0],0,e.dir[1]).normalize()}
   const result=Phys.simulate({start:start.toArray(),dir:[dir.x,dir.z],u,w,seconds:airTarget?time:8,record:true});
   this.points=[start,...result.path.map(p=>v(...p))];if(this.points.length<2)this.points.push(start.clone());this.fault=result.fault;this.netCord=result.cord;
   this.from=start;this.to=this.points.at(-1).clone();this.duration=(this.points.length-1)*Phys.STEP;

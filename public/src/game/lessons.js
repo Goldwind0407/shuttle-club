@@ -120,7 +120,7 @@ export class TacticsLesson{
   this.clock+=dt;const g=this.g,t=this.clock,F=this.flightTime,ball=g.match.ball;
   if(!this.responseRec)ball.poseAt(this.demoRec,Math.min(t,F));
   if(this.item.response){
-   if(t>=F&&!this.demonstrated){this.demonstrated=true;const contact=this.curve.getPoint(1);g.player.impact(this.item.response,contact);ball.launch(contact,v(contact.x*.65,0,-(this.item.response==='kill'?2.9:4.2)),this.item.response!=='clear',this.item.response,g.player,false,null,ball.velocity(),true);this.responseRec=ball.snapshot();this.responseT0=t}
+   if(t>=F&&!this.demonstrated){this.demonstrated=true;const contact=this.curve.getPoint(1);g.player.impact(this.item.response,contact);ball.launch(contact,v(contact.x*.65,0,-(this.item.response==='kill'?2.9:4.2)),this.item.response!=='clear',this.item.response,g.player,false,null,ball.velocity(),true);g.player.followThrough(ball);this.responseRec=ball.snapshot();this.responseT0=t}
    if(this.responseRec)ball.poseAt(this.responseRec,t-this.responseT0);
   }
   if(this.hitter!==g.player)this.hitter.pose(dt);
@@ -165,7 +165,7 @@ export class TacticsLesson{
   if(kind!==this.item.serve){this.fail('這球要練'+shotNames[this.item.serve]+'。');return}
   const p=this.g.player,start=serveContact(p,kind);
   const to=v(-Math.sign(p.root.position.x||1)*1.25,0,kind==='lowServe'?-2.25:-6.05);
-  p.impact(kind,start);this.g.match.ball.launch(start,to,kind==='lowServe',kind);this.phase='served';
+  p.impact(kind,start);this.g.match.ball.launch(start,to,kind==='lowServe',kind);p.followThrough(this.g.match.ball);this.phase='served';
   this.say(shotNames[kind]+'已發出，準備接下一拍。');this.controls();
  }
  feed(){
@@ -201,7 +201,7 @@ export class TacticsLesson{
   if(!this.item.accept(p.root.position.x,p.root.position.z)){this.fail('碰到球了，但還沒守住這一區。'+this.item.why);return}
   const start=m.ball.model.position.clone();coach.hit(start.y);p.impact(kind,start);
   const to=v(-Math.sign(start.x||1)*1.45,0,kind==='clear'?-5.7:kind==='smash'?-4.3:kind==='kill'?-2.9:-1.45);
-  m.ball.launch(start,to,kind!=='clear',kind,p,false,null,undefined,el('footworkOnly').checked);/* 純跑位時自動回球不加隨機失誤：只評跑位，不因運氣碰網而失敗 */contactSound(true);this.pending=null;this.phase='return';
+  m.ball.launch(start,to,kind!=='clear',kind,p,false,null,undefined,el('footworkOnly').checked);p.followThrough(m.ball);/* 純跑位時自動回球不加隨機失誤：只評跑位，不因運氣碰網而失敗 */contactSound(true);this.pending=null;this.phase='return';
   this.say((p.backhand?'反拍':'正拍')+'命中 · '+shotNames[kind]);this.controls();
  }
  fail(reason){

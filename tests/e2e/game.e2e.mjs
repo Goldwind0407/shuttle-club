@@ -704,3 +704,46 @@ test('對手打法：開場提示打法、隨機會換成有特色的打法、�
   assert.ok(r.picks.length >= 2 && !r.picks.includes('balanced'), '隨機會在有特色的打法之間換：' + r.picks);
   assert.match(r.saved, /random/, '打法設定會記住');
 }));
+
+test('擊球同步與失誤：揮拍相位到擊球點才出球、拍頭穿過球繼續甩；電腦也先前揮；電腦反應每球不同、偶爾判斷錯；界外球落點圈變紅', { timeout: 120000 }, () => withPage('sync', {}, async page => {
+  const r = await page.eval(async () => {
+    const g = __game; await g.motionReady; g.renderer.setAnimationLoop(null); window.confirm = () => true;
+    const $ = id => document.getElementById(id); $('autoReplay').value = 'off'; $('pointsTarget').value = '99';
+    g.reset(); g.transition('rally'); g.match.start();
+    const m = g.match, me = g.player, all = m.teams.flat(), V = me.root.position.constructor, tip = p => p.racket.localToWorld(new V(0, .54, 0));
+    const track = [], hits = []; let wait = null, last = 0;
+    for (let i = 0; i < 120 * 45; i++) {
+      if (m.ready && m.server === 0 && !m.serveIn && (m.single || m.serverPlayer === me)) m.input(false);
+      if (!m.ready && m.routeGoal) me.target = m.routeGoal.clone();
+      const mine = !m.ready && !m.over && m.receiving === 0 && m.receiver === me;
+      if (mine && !m.pending && m.canPlay('clear')) { wait ??= Math.random() * .15; wait -= 1 / 120; if (wait <= 0) { m.input(m.canPlay('smash') ? 'smash' : false); wait = null; } } else if (!mine) wait = null;
+      g.update(1 / 120, 1 / 120, false);
+      for (const p of all) p.root.updateMatrixWorld(true);
+      track.push(all.map(tip));
+      if (m.hits > last && m.lastHitter && !/Serve/.test(m.lastKind)) { const h = m.lastHitter; hits.push({ f: track.length - 1, i: all.indexOf(h), ai: h.side < 0, kind: m.lastKind, age: h.swingAge, gap: track.at(-1)[all.indexOf(h)].distanceTo(m.ball.from) }); }
+      last = m.hits;
+      if (g.state !== 'rally') break;
+    }
+    // 擊球後下一幀的拍頭速度（m/s）
+    for (const h of hits) h.after = track[h.f + 1] ? track[h.f + 1][h.i].distanceTo(track[h.f][h.i]) * 120 : null;
+    // 反應時間分佈：電腦接吊球 400 次
+    const L = { delay: .13, read: .08, misread: .08 }, team = m.teams[1], land = new V(1, 0, -1.5); let sum = 0, wrong = 0;
+    for (let k = 0; k < 400; k++) { m.read(team, 'drop', false, land); sum += m.delay - L.delay; if (m.misread) wrong++; }
+    // 界外球：對手打到單打邊線外，落點圈變紅、提示可以不接
+    m.read(m.teams[0], 'clear', false, land);
+    m.ball.launch(new V(0, 2.3, -4), new V(3.4, 0, 5.6), false, 'clear'); Object.assign(m, { receiving: 0, receiver: me, focus: m.ball.to.clone(), ready: false, over: 0, lastKind: 'clear' }); m.refreshAssist();
+    const outColor = g.court.goal.material.color.getHex(), outText = $('matchInfo').textContent;
+    m.ball.launch(new V(0, 2.3, -4), new V(1, 0, 5.6), false, 'clear'); m.focus = m.ball.to.clone(); m.refreshAssist();
+    return { hits, meanExtra: sum / 400, wrongRate: wrong / 400, outColor, outText, inColor: g.court.goal.material.color.getHex() };
+  });
+  const med = a => { const s = [...a].sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
+  const human = r.hits.filter(h => !h.ai && h.kind !== 'save'), ai = r.hits.filter(h => h.ai && h.kind !== 'save');
+  assert.ok(human.length >= 8 && ai.length >= 8, '打了足夠的拍數：' + human.length + '/' + ai.length);
+  assert.ok(med(r.hits.map(h => h.gap)) < .05, '出球那一幀拍頭就在球上');
+  assert.ok(med(r.hits.filter(h => h.after != null).map(h => h.after)) > 8, '擊球後拍頭繼續甩（不停在擊球點）：' + med(r.hits.map(h => h.after)));
+  assert.ok(ai.filter(h => h.age >= .09).length >= ai.length * .8, '電腦先前揮約 0.13 秒才擊球：' + ai.map(h => h.age.toFixed(2)));
+  assert.ok(r.meanExtra > .08 && r.meanExtra < .17, '吊球的額外反應時間平均約 0.12 秒：' + r.meanExtra);
+  assert.ok(r.wrongRate > .06 && r.wrongRate < .2, '偶爾判斷錯方向：' + r.wrongRate);
+  assert.equal(r.outColor, 0xff6a55, '會出界的來球落點圈是紅的'); assert.match(r.outText, /出界/);
+  assert.equal(r.inColor, 0xcefa69, '界內來球落點圈維持黃綠色');
+}));

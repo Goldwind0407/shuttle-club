@@ -11,6 +11,9 @@ export const netTop = x => NET.centre + NET.sag * (x / NET.halfSpan) ** 2;
 export const terminalVelocity = () => Math.sqrt(G * DRAG_LENGTH);
 
 const STEEP = { clear: 1.85, highServe: 2.28, lowServe: .94, drop: 1.12, kill: .38, smash: .53 };
+// 反求出拍時，球心至少高於網帶中央（1.524 m）多少公尺。殺球、撲球、吊球與放網留一點餘裕，
+// 一般的出手偏差不會動不動就掛網；擊球點太低、伸展、跑動時偏差變大，仍然會掛網。
+export const NET_CLEAR = { smash: .19, kill: .11, drop: .15, save: .12 };
 // 出球速度上限（m/s）。殺球 125 m/s ≈ 450 km/h，接近職業選手高點殺球。
 export const SPEED_CAP = { save: 45, smash: 125, kill: 62, clear: 85, drop: 38, highServe: 52, lowServe: 20 };
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
@@ -77,7 +80,8 @@ export function solveLaunch(start, aim, kind, airTarget = false) {
   const endY = airTarget ? aim[1] : 0;
   let time = (STEEP[kind] || 1.6) * (.79 + .025 * distance), u = 0, w = 0;
   const fly = (uu, ww, t) => simulate({ start, dir, u: uu, w: ww, seconds: t });
-  for (let attempt = 0; attempt < 9; attempt++) {
+  // 過不了網就把飛行時間拉長（球路變高、變慢），每次只加 0.04 秒，剛好過網就停，殺球不會因此慢太多。
+  for (let attempt = 0; attempt < 25; attempt++) {
     u = distance / time; w = (4.905 * time * time + endY - start[1]) / time;
     for (let i = 0; i < 9; i++) {
       const f = fly(u, w, time), ex = distance - f.x, ey = endY - f.y;
@@ -88,8 +92,8 @@ export function solveLaunch(start, aim, kind, airTarget = false) {
       u = clamp(u + (ex * d - ey * b) / det, .2, 125); w = clamp(w + (ey * a - ex * c) / det, -60, 95);
     }
     const test = fly(u, w, time);
-    if (test.netHeight >= 1.60 && Math.abs(test.x - distance) + Math.abs(test.y - endY) < .08) break;
-    time += .11;
+    if (test.netHeight >= NET.centre + (NET_CLEAR[kind] ?? .076) && Math.abs(test.x - distance) + Math.abs(test.y - endY) < .08) break;
+    time += .04;
   }
   return { u, w, dir, time, distance };
 }
@@ -128,7 +132,7 @@ export function turnoverAngle(theta0, t, { omega, zeta } = TURNOVER) {
 // 每一拍的出球速度、垂直速度與水平方向都有隨機偏差（常態分佈），偏差後的球路仍由物理積分決定，
 // 因此會自然產生掛網與出界。σ 為「舒適擊球」時的一個標準差：[速度比例, 垂直速度 m/s, 方向 rad]。
 export const SHOT_ERROR = {
-  clear: [.035, .45, .026], drop: [.035, .18, .03], smash: [.035, .8, .025], kill: [.06, .85, .04],
+  clear: [.035, .45, .022], drop: [.02, .12, .028], smash: [.035, .62, .022], kill: [.05, .4, .035],
   save: [.12, 1.2, .09], highServe: [.03, .35, .02], lowServe: [.04, .15, .02]
 };
 // 擊球點低於該球種理想高度的程度（0–1）。
@@ -141,9 +145,16 @@ export function lowContact(kind, y) {
 }
 /** 失誤倍率：伸展超過舒適距離（m）、擊球點過低、移動速度（m/s）、騰空出拍都會放大偏差；落點輔助（0–1）最多減半。 */
 export function errorScale({ stretch = 0, low = 0, speed = 0, airborne = false, assist = 0 } = {}) {
-  return (1 + 1.8 * Math.max(0, stretch) + 1.4 * low + .18 * speed + (airborne ? .35 : 0)) * (1 - .5 * assist);
+  return (1 + 1.5 * Math.max(0, stretch) + 1.4 * low + .15 * speed + (airborne ? .35 : 0)) * (1 - .5 * assist);
 }
 export function gaussian(rng = Math.random) { let a = 0; while (a === 0) a = rng(); return Math.sqrt(-2 * Math.log(a)) * Math.cos(2 * Math.PI * rng()); }
+// 瞄準偏差：出手前目標點就有偏差（沿出球方向的深度、左右），σ 單位公尺。高遠球受阻力影響，速度偏差幾乎不改變落點，
+// 因此出界主要來自這裡：瞄得越靠近邊線、底線，越容易出界。
+export const AIM_ERROR = { clear: [.13, .1], smash: [.4, .16], kill: [.35, .16], drop: [.15, .12], save: [.5, .3] };
+export function aimError(kind, scale, rng = Math.random) {
+  const [d, s] = AIM_ERROR[kind] || [0, 0];
+  return { depth: gaussian(rng) * d * scale, side: gaussian(rng) * s * scale };
+}
 export function applyShotError({ u, w, dir }, kind, scale, rng = Math.random) {
   const [su, sw, sy] = SHOT_ERROR[kind] || SHOT_ERROR.clear;
   const k = Math.max(.3, 1 + gaussian(rng) * su * scale), a = gaussian(rng) * sy * scale, c = Math.cos(a), s = Math.sin(a);

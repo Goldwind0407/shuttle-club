@@ -100,3 +100,27 @@ test('失誤倍率：落點輔助最多減半、條件越差倍率越大', () =>
   assert.ok(errorScale({ stretch: .5 }) > errorScale({ stretch: .2 }));
   assert.ok(lowContact('smash', 1.6) > lowContact('smash', 2.2));
 });
+
+// 掛網與出界分開算：一般失誤倍率（1.5）下，殺球、撲球、吊球不會動不動就掛網，高遠球與殺球偶爾會出界。
+import { aimError, NET_CLEAR } from '../public/src/physics.js';
+function faults(kind, start, aim, scale, n = 500) {
+  let seed = 23; const rng = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  let net = 0, out = 0;
+  for (let i = 0; i < n; i++) {
+    let a = aim(rng); const dx = a[0] - start[0], dz = a[2] - start[2], L = Math.hypot(dx, dz), e = aimError(kind, scale, rng);
+    a = [a[0] + dx / L * e.depth - dz / L * e.side, 0, a[2] + dz / L * e.depth + dx / L * e.side];
+    const s = applyShotError(solveLaunch(start, a, kind), kind, scale, rng), f = simulate({ start, dir: s.dir, u: s.u, w: s.w, seconds: 8, record: true });
+    if (f.fault === 'net') net++; else if (!lineCall({ x: f.path.at(-1)[0], z: f.path.at(-1)[2] }, { receiverSign: -1 }).in) out++;
+  }
+  return { net: net / n, out: out / n };
+}
+test('失誤率：一般擊球掛網不過多，出界也會發生', () => {
+  const side = r => (r() < .5 ? -1 : 1) * (1.65 + r() * .75);
+  const smash = faults('smash', [.5, 2.5, 5], r => [side(r), 0, -(3.6 + r() * 1.65)], 1.5);
+  const kill = faults('kill', [.3, 1.85, 1], r => [side(r), 0, -(2.6 + r() * 1.2)], 1.5);
+  const drop = faults('drop', [.5, 2.3, 5], r => [side(r), 0, -(1.1 + r() * .65)], 1.5);
+  const clear = faults('clear', [.5, 2.3, 5], r => [side(r), 0, -(5.45 + r() * .76)], 1.5);
+  for (const [k, f] of Object.entries({ smash, kill, drop })) assert.ok(f.net < .09, k + ' 掛網 ' + f.net);
+  assert.ok(clear.out > .005 && clear.out < .08, '高遠球出界 ' + clear.out); assert.ok(smash.out > .005, '殺球出界 ' + smash.out);
+  assert.ok(NET_CLEAR.smash > .1, '殺球保留過網餘裕');
+});
