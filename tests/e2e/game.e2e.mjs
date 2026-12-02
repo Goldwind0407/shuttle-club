@@ -432,6 +432,46 @@ test('動作：後退側身、側移步伐膝蓋朝前不交叉、拍子舉在�
   assert.ok(r.servePop <= .65, '發球準備與發球要連續：' + r.servePop);
 }));
 
+test('揮拍不是點一下：時機剛好時先前揮再擊球、不多揮空；發球有引拍；回放揮拍時 120 Hz', { timeout: 90000 }, () => withPage('swing-lead', {}, async page => {
+  const r = await page.eval(async () => {
+    const g = __game; await g.motionReady; g.renderer.setAnimationLoop(null); window.confirm = () => true;
+    const el = id => document.getElementById(id); el('autoReplay').checked = false; el('format').value = 'single';
+    g.reset(); g.transition('rally'); g.match.start();
+    const m = g.match, me = g.player, V = me.root.position.constructor, out = { swings: [], serve: null };
+    let inRange = 0;
+    for (let i = 0; i < 120 * 40 && out.swings.length < 3; i++) {
+      if (m.ready && m.server === 0 && !m.serveIn) {
+        const before = m.ready; m.input(false); let wait = 0, low = 9, high = -9;
+        while (m.ready && wait < 60) { g.update(1 / 120, 1 / 120, false); wait++; me.root.updateMatrixWorld(true); const y = me.racket.localToWorld(new V(0, .54, 0)).y; low = Math.min(low, y); high = Math.max(high, y); }
+        out.serve ??= { waited: wait / 120, launched: before && !m.ready, tipRange: +(high - low).toFixed(2) };
+        continue;
+      }
+      if (!m.ready && m.routeGoal) me.target = m.routeGoal.clone();
+      const mine = !m.ready && !m.over && m.receiving === 0 && m.receiver === me;
+      inRange = mine && m.canPlay('clear') ? inRange + 1 : 0;
+      if (inRange === 1) {
+        const hits = m.hits, t0 = g.replay.clock; m.input(false); let k = 0, low = 9, high = -9, hitAt = null;
+        while (k < 30) { g.update(1 / 120, 1 / 120, false); k++; me.root.updateMatrixWorld(true); const y = me.racket.localToWorld(new V(0, .54, 0)).y;
+          if (hitAt == null) { low = Math.min(low, y); high = Math.max(high, y); } if (hitAt == null && m.hits > hits) hitAt = k / 120; }
+        const frames = g.replay.frames.filter(f => f.t > t0 && f.t <= t0 + .2).length;
+        out.swings.push({ hitAt, tipRange: +(high - low).toFixed(2), frames });
+        inRange = 0; continue;
+      }
+      g.update(1 / 120, 1 / 120, false);
+      if (g.state !== 'rally') break;
+    }
+    return out;
+  });
+  assert.ok(r.swings.length >= 2, '要打到至少兩拍：' + JSON.stringify(r));
+  for (const s of r.swings) {
+    assert.ok(s.hitAt != null, '時機剛好時一定要打到（不可因前揮而揮空）：' + JSON.stringify(s));
+    assert.ok(s.hitAt >= .03 && s.hitAt <= .1, '擊球前要有前揮（約 0.08 秒）：' + JSON.stringify(s));
+    assert.ok(s.tipRange > .3, '前揮時拍頭要有明顯移動：' + JSON.stringify(s));
+    assert.ok(s.frames >= 20, '揮拍期間回放要 120 Hz 取樣：' + JSON.stringify(s));
+  }
+  assert.ok(r.serve && r.serve.launched && r.serve.waited >= .1 && r.serve.waited <= .25 && r.serve.tipRange > .3, '發球要先引拍再發出：' + JSON.stringify(r.serve));
+}));
+
 test('第三期：飛撲、撲球、跳殺使用實拍；飛撲側倒不穿地，結束後骨盆回正', { timeout: 60000 }, () => withPage('phase3', {}, async page => {
   const r = await page.eval(async () => {
     const g = __game; await g.motionReady; g.renderer.setAnimationLoop(null);

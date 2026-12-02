@@ -3,6 +3,7 @@
 import * as T from 'three';
 import { clamp, contactSound, el, storage, v } from './core.js';
 import { coach, noKeys, serveContact, shotLabel, shotNames, trainingPrefs } from './prefs.js';
+import { SWING_LEAD } from './player.js';
 
 export const lessons=[
  {title:'挑高後展開防守',story:'你剛在右前場被迫挑高。對手在後場球頭上方準備下壓，搭檔已退到左半邊。你要守哪裡？',setup:[[1.3,1],[-1.5,3.8],[-1.4,-5.5],[.4,-1.8]],ball:[-1.4,2.65,-5.4],zone:[1.5,3.8],accept:(x,z)=>x>.55&&z>2.7&&z<5.4,why:'搭檔守左，你從網前退到右側中場。兩人並排，才能分擔殺球的寬度。'},
@@ -188,7 +189,9 @@ export class TacticsLesson{
   if(kind==='kill'){const t=this.g.match.diveTarget(p);p.swing('save',t);p.startDive(t);this.lastAttempt='飛撲沒救到。';this.pending={kind:'save',ttl:.62,wait:.1};return}
   if(kind==='smash'&&!(p.pounce>0)&&p.side*b.z>0&&Math.abs(b.z)<2.6&&b.y>1.2){this.lastAttempt=this.g.match.diagnose('kill');p.swing('kill',b);p.startPounce(b,'kill');coach.tap();this.pending={kind:'kill',ttl:.32,wait:.09};return}
   this.lastAttempt=this.g.match.diagnose(kind);coach.tap();this.pending={kind,ttl:Math.max(.2,trainingPrefs().buffer)};
-  if(!this.g.match.canPlay(kind))contactSound(false);p.swing(kind,b);this.tryHit();
+  // 球已在範圍內：先前揮（拍子後掉→往上甩）再擊球
+  if(this.g.match.canPlay(kind)){p.swingTo(kind,this.g.match.ballAhead(SWING_LEAD),SWING_LEAD);this.pending.wait=SWING_LEAD;this.pending.lead=true;this.pending.ttl+=SWING_LEAD;return}
+  contactSound(false);p.swing(kind,b);this.tryHit();
  }
  tryHit(){
   const g=this.g,m=g.match,p=g.player,kind=this.pending.kind;
@@ -233,7 +236,7 @@ export class TacticsLesson{
   if(this.phase==='feed'){
    if(el('footworkOnly').checked&&!this.pending&&m.canPlay(this.required,g.player))this.input(this.required==='kill'?'smash':this.required); // 撲球由殺球鍵觸發
    coach.tick(dt,m.canPlay('clear',g.player));
-   if(this.pending){this.pending.ttl-=dt;if(this.pending.wait>0)this.pending.wait-=dt;if(this.pending.ttl<0){if(this.pending.kind!=='save')coach.whiff();this.pending=null}else if(!(this.pending.wait>0))this.tryHit();if(this.pending)g.player.contactTarget=b.model.position.clone()}
+   if(this.pending){this.pending.ttl-=dt;if(this.pending.wait>0)this.pending.wait-=dt;if(this.pending.lead&&this.pending.wait>0&&g.match.canPlay(this.pending.kind)&&!g.match.canPlayAhead(this.pending.kind,dt*1.5))this.pending.wait=0;if(this.pending.ttl<0){if(this.pending.kind!=='save')coach.whiff();this.pending=null}else if(!(this.pending.wait>0))this.tryHit();if(this.pending)g.player.contactTarget=b.model.position.clone()}
    if(this.phase!=='feed')return;
    const ready=m.canPlay(this.required,g.player);
    el('guide').textContent=ready?'現在出拍！ '+this.requiredName:this.message;

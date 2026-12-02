@@ -4,7 +4,7 @@ import * as Rules from '../rules.js';
 import * as Director from '../replay-director.js';
 import { clamp, contactSound, el, points, v } from './core.js';
 import { single } from './lessons.js';
-import { CONTACT_AT, Player, STROKE_TIME } from './player.js';
+import { CONTACT_AT, Player, STROKE_TIME, SWING_LEAD } from './player.js';
 import { AI_LEVELS, AI_STYLES, pickStyle, aiLevel, coach, isTouch, noKeys, serveContact, shotLabel, shotNames, trainingPrefs } from './prefs.js';
 import { Shuttlecock } from './shuttle.js';
 import { TacticsCoach, coveragePlan, explainPoint, interception, recoveryPlan } from './tactics.js';
@@ -19,7 +19,7 @@ export class BadmintonMatch{
  get teams(){return this.single?[[this.game.player],[this.game.opponent]]:this.roster}
  get name(){return this.single?'單打':'雙打'}
  stop(){
-  el('format').disabled=false;this.pending=null;el('shotHelp').textContent='基本揮拍回深球；網前高球按殺球即可撲球；球快落地搆不到時按飛撲救球。';
+  el('format').disabled=false;this.pending=null;this.serveIn=null;el('shotHelp').textContent='基本揮拍回深球；網前高球按殺球即可撲球；球快落地搆不到時按飛撲救球。';
   this.mate.root.visible=this.rival.root.visible=this.ball.model.visible=false;this.training.retrying=false;this.over=0;this.overInfo=null;el('pointsTarget').disabled=false;
   this.score=[0,0];this.rightCourt=[0,0];this.serveReceiver=null;this.ready=false;this.focus=null;this.autoServeIn=null;
   el('score').textContent='0 : 0';el('match').textContent='開始'+this.name;
@@ -36,7 +36,7 @@ export class BadmintonMatch{
  get target(){return Number(el('pointsTarget').value)||21}
  start(){this.style=pickStyle();el('format').disabled=true;el('pointsTarget').disabled=true;this.stats={tactics:[],longest:0,hits:0,receive:[],support:[],choice:[],reaction:[],incoming:0,reached:0};this.incomingToMe=false;this.react=null;coach.resetTally();this.serve(0)}
  serve(side){
-  this.formation(side);this.hits=0;this.server=side;this.ready=true;
+  this.serveIn=null;this.formation(side);this.hits=0;this.server=side;this.ready=true;
   this.focus=null;this.routeGoal=null;this.training.reset();this.training.retrying=false;this.lastAttempt=null;this.pending=null;this.game.court.cover.visible=false;const aiServe=side===1||!this.single&&this.serverPlayer!==this.game.player;
   // 對手或搭檔發球：先擺好引拍約 1.4 秒後自動發出（回放與選單開啟時暫停計時）；點按鈕可立即發球。
   this.autoServeIn=aiServe?1.4:null;this.aiServeKind=side?(Math.random()<(this.single?.35:.82)?'lowServe':'highServe'):null;
@@ -95,16 +95,27 @@ export class BadmintonMatch{
   return true;
  }
  diagnose(kind){const b=this.ball.model.position,p=this.game.player.root.position;if(b.z<=0)return '出拍太早；等球過網並接近身前再揮拍。';if(kind==='smash'&&b.y<1.83)return '殺球擊球點太低；提早退到球後，在頭頂前方出拍。';if(kind==='kill'&&(b.y<1.55||Math.abs(b.z)>=2.12))return '撲球位置不合；靠近網前並在網帶以上出拍。';if(b.y>2.44+this.game.player.jumpHeight())return '出拍太早；球仍高於可及範圍。';if(b.y<.14)return '出拍太晚；下次在球落地前出拍。';if(Math.hypot(b.x-p.x,b.z-p.z)>1.02)return '球離身體太遠；先移到球後或球旁再出拍。';return '擊球點未進入拍面可及範圍；調整站位，等球旁提示。'}
+ /** 前揮：球員正在揮、而且 0.12 秒內會到擊球相位就等它；否則重新起一段 SWING_LEAD 秒的前揮。擊球在相位到達時發生。 */
+ lead(kind){const me=this.game.player,progress=me.stroke>0?1-me.stroke/me.strokeDur:1;let wait=(CONTACT_AT-progress)*(me.strokeDur||.36);
+  if(!(me.stroke>0)||progress>=CONTACT_AT||wait>.12){me.swingTo(kind,this.ballAhead(SWING_LEAD),SWING_LEAD);wait=SWING_LEAD}
+  this.pending={kind,time:wait+.075,wait,lead:true}}
+ /** ahead 秒後的球位置（前揮依這個點選揮拍片段，擊球時才不會換片段）。 */
+ ballAhead(ahead){const b=this.ball;return b.positionAt(b,Math.min(b.duration,b.t*b.duration+ahead*b.speedScale),v())}
+ /** ahead 秒後這個球種還打不打得到（只看球的位置，球員不動）。 */
+ canPlayAhead(kind,ahead,player=this.game.player){const b=this.ball,m=b.model.position,t=b.t,keep=m.clone(),tau=t*b.duration+ahead*b.speedScale;
+  if(tau>=b.duration)return false;b.positionAt(b,tau,m);b.t=tau/b.duration;const ok=this.canPlay(kind,player);b.t=t;m.copy(keep);return ok}
  strike(kind){this.hit(this.game.player,kind!=='clear',false,kind);
   el('shotHelp').textContent=(this.game.player.backhand?'反拍':'正拍')+' · '+({clear:'揮拍命中 · 深球',drop:shotLabel('drop',this.ball.from.z)+'命中 · 落在對方前場',kill:'撲球命中 · 網前下壓',smash:'殺球命中 · 高點下壓',save:'飛撲救球 · 把球救回去了'})[kind];
  }
  input(short){
   if(this.game.state!=='rally'||this.game.replay.playing||this.over>0)return;
   if(this.ready){
+   if(this.serveIn)return;
    this.autoServeIn=null;const kind=this.server===0?el('serveStyle').value:this.aiServeKind||(Math.random()<(this.single?.35:.82)?'lowServe':'highServe');
    this.formation(this.server);
-   this.hit(this.single?this.teams[this.server][0]:this.serverPlayer,kind==='lowServe',true,kind);
-   el('shotHelp').textContent=(this.server?'紅隊':'藍隊')+' · '+shotNames[kind];return
+   // 發球也先播引拍與前揮，擊球相位到了才發出（高遠發球約 0.19 秒、短發球約 0.13 秒）。
+   const server=this.single?this.teams[this.server][0]:this.serverPlayer;server.swingTo(kind,serveContact(server,kind),1);
+   this.serveIn={kind,server,time:server.stroke-server.strokeDur*(1-CONTACT_AT)};return
   }
   const kind=short===true?'drop':short===false?'clear':short;
   // 飛撲鍵（原撲球鍵）＝飛撲救球：任何時候按都會朝球的落點方向飛撲倒地；球在飛撲範圍內才會救起來，且不保證救得好。
@@ -117,8 +128,8 @@ export class BadmintonMatch{
   if(kind==='smash'){const b=this.ball.model.position;if(!(me.pounce>0)&&me.side*b.z>0&&Math.abs(b.z)<2.6&&b.y>1.2&&this.receiving===0&&this.receiver===me){me.swing('kill',b);me.startPounce(b,'kill');coach.tap();this.lastAttempt=this.diagnose('kill');this.pending={kind:'kill',time:.32,wait:.09};el('shotHelp').textContent='撲球！';return}}
   if(this.receiving!==0)return;if(this.receiver!==this.game.player){el('shotHelp').textContent='搭檔接球，請準備補位。';return;}
   this.lastAttempt=this.diagnose(kind);coach.tap();
-  if(kind==='smash'&&this.ball.model.position.y>2.44&&this.ball.model.position.y<2.82&&Math.hypot(this.ball.model.position.x-this.game.player.root.position.x,this.ball.model.position.z-this.game.player.root.position.z)<.95&&trainingPrefs().timing)this.game.player.startJump();if(this.canPlay(kind)){this.pending={kind,time:.075};return}
-  if(kind==='smash'&&this.canPlay('clear')&&!this.canPlay('smash')){this.strike('clear');el('shotHelp').textContent='這球殺不了（太低或不在身前上方），自動改打高遠球。';return}
+  if(kind==='smash'&&this.ball.model.position.y>2.44&&this.ball.model.position.y<2.82&&Math.hypot(this.ball.model.position.x-this.game.player.root.position.x,this.ball.model.position.z-this.game.player.root.position.z)<.95&&trainingPrefs().timing)this.game.player.startJump();if(this.canPlay(kind)){this.lead(kind);return}
+  if(kind==='smash'&&this.canPlay('clear')&&!this.canPlay('smash')){this.lead('clear');el('shotHelp').textContent='這球殺不了（太低或不在身前上方），自動改打高遠球。';return}
   // 保留時間較長（入門／進階）時先不揮空，等球到再出拍；真的沒打到才顯示揮空。
   const buffer=trainingPrefs().buffer;if(buffer<.3){contactSound(false);this.game.player.swing(kind,this.ball.model.position)}this.pending={kind,time:buffer,whiffLater:buffer>=.3};
   el('shotHelp').textContent=kind==='kill'?'撲球要靠近網前，在球高於網帶時出手。':kind==='smash'?'殺球要先到球後，在頭頂前方高點出手。':'移到球旁，在球落地前出拍。';
@@ -126,6 +137,8 @@ export class BadmintonMatch{
  update(dt){
   if(this.ready){
    const server=this.single?this.teams[this.server][0]:this.serverPlayer;
+   if(this.serveIn){const S=this.serveIn;S.time-=dt;if(S.server!==this.game.player)S.server.pose(dt);
+    if(S.time<=0){this.serveIn=null;this.hit(S.server,S.kind==='lowServe',true,S.kind);el('shotHelp').textContent=(this.server?'紅隊':'藍隊')+' · '+shotNames[S.kind]}return}
    server.servePrep=this.server===0?el('serveStyle').value:this.aiServeKind||'lowServe';
    if(server!==this.game.player)server.pose(dt);
    if(this.autoServeIn!=null){this.autoServeIn-=dt;if(this.autoServeIn<=0){this.autoServeIn=null;this.input(false)}}
@@ -136,8 +149,10 @@ export class BadmintonMatch{
   if(el('footworkOnly').checked&&this.receiving===0&&this.receiver===this.game.player&&this.canPlay('clear')){this.strike(this.canPlay('kill')?'kill':this.canPlay('smash')?'smash':'clear');return}
   if(this.pending){
    this.pending.time-=dt;if(this.pending.wait>0)this.pending.wait-=dt;
+   // 前揮期間：下一幀就打不到了就立刻擊球，不因為前揮動作而多出揮空
+   if(this.pending.lead&&this.pending.wait>0&&this.canPlay(this.pending.kind)&&!this.canPlayAhead(this.pending.kind,dt*1.5)){this.strike(this.pending.kind);return}
    if(this.pending.time<0){if(this.pending.whiffLater){contactSound(false);this.game.player.swing(this.pending.kind,this.ball.model.position)}if(this.pending.kind!=='save')coach.whiff();this.pending=null}
-   else if(!(this.pending.wait>0)&&this.canPlay(this.pending.kind)){this.strike(this.pending.kind);return}
+   else if(!(this.pending.wait>0)&&this.canPlay(this.pending.kind)){if(!this.pending.lead&&this.pending.kind!=='kill'&&this.pending.kind!=='save'){this.lead(this.pending.kind);return}this.strike(this.pending.kind);return}
    else if(!(this.pending.wait>0)&&this.pending.kind==='smash'&&this.canPlay('clear')&&!this.canPlay('smash')&&(this.ball.model.position.y<1.83||this.pending.time<.06)){this.strike('clear');el('shotHelp').textContent='這球殺不了（太低或不在身前上方），自動改打高遠球。';return}
    else if(!(this.pending.wait>0)&&this.pending.save&&this.canPlay('save')){this.strike('save');return}
   }
