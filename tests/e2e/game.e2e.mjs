@@ -376,6 +376,62 @@ test('揮拍連續：各球種整段揮拍中，持拍手每幀轉動 ≤ 0.65 r
   for (const [name, max] of Object.entries(r)) assert.ok(max <= .65, `${name}：持拍手單幀轉動 ${max} rad`);
 }));
 
+test('動作：後退側身、側移步伐膝蓋朝前不交叉、拍子舉在身前、頭追球、高球準備與發球連續', { timeout: 60000 }, () => withPage('motion-life', {}, async page => {
+  const r = await page.eval(async () => {
+    const g = __game; await g.motionReady; g.renderer.setAnimationLoop(null); g.reset(); g.state = 'rally';
+    const p = g.player, V = p.root.position.constructor, Q = p.root.quaternion.constructor, none = new Set(), out = {};
+    for (const q of g.match.teams.flat()) if (q !== p) q.root.position.set(9, 0, 9);
+    const step = n => { for (let i = 0; i < n; i++) p.update(1 / 120, none); };
+    // 1. 往八個方向移動：膝蓋（相對身體）不往後折、左右腳不交叉、踩地的腳不滑
+    out.moves = [];
+    for (const [dx, dz] of [[0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1]]) {
+      p.reset(3.6, 0); step(30); const n = Math.hypot(dx, dz); p.target = new V(dx / n * 2.2, 0, 3.6 + dz / n * 2.2);
+      let kneeBack = 0, gap = 9, slide = 0, turn = 0;
+      for (let i = 0; i < 110; i++) {
+        step(1); p.root.updateMatrixWorld(true);
+        const h = p.visualYaw, f = new V(-Math.sin(h), 0, -Math.cos(h)), rt = new V(Math.cos(h), 0, -Math.sin(h));
+        const leg = p.legs.map(l => ({ hip: l.hip.getWorldPosition(new V()), knee: l.knee.getWorldPosition(new V()), foot: l.shoe.getWorldPosition(new V()) }));
+        for (const l of leg) kneeBack = Math.min(kneeBack, l.knee.clone().sub(l.hip.clone().lerp(l.foot, .5)).dot(f));
+        if (p.motion.legMocap < .02) {
+          gap = Math.min(gap, leg[1].foot.clone().sub(leg[0].foot).dot(rt));
+          p.footwork.feet.forEach((ft, j) => { if (!ft.swing) slide = Math.max(slide, Math.hypot(leg[j].foot.x - ft.pos.x, leg[j].foot.z - ft.pos.z)); });
+        }
+        turn = Math.min(turn, p.visualYaw);
+      }
+      out.moves.push({ dir: [dx, dz], kneeBack: +kneeBack.toFixed(3), gap: +gap.toFixed(3), slide: +slide.toFixed(3), turn: +turn.toFixed(2) });
+    }
+    // 2. 比賽中待機：拍頭舉在胸口以上；頭轉向左前上方的球
+    p.reset(3.6, 0); const ball = g.match.ball.model; ball.visible = true; ball.position.set(-2, 3, 1); step(90); p.root.updateMatrixWorld(true);
+    out.racketTip = +p.racket.localToWorld(new V(0, .54, 0)).y.toFixed(2);
+    const eye = p.head.getWorldPosition(new V()), look = new V(0, 0, -1).applyQuaternion(p.head.getWorldQuaternion(new Q())), want = ball.position.clone().sub(eye).normalize();
+    out.lookError = +look.angleTo(want).toFixed(2);
+    // 3. 頭頂高球準備：側身、左手舉高、拍頭高過頭；接著揮拍，持拍手每幀轉動不超過 0.65 rad
+    p.reset(5, 0); step(30); const contact = new V(.3, 2.4, 4.9); p.expect = { point: contact, left: .9 }; step(Math.round(.75 * 120)); p.root.updateMatrixWorld(true);
+    out.prepW = +p.prepW.toFixed(2); out.leftHand = +p.arms[0].userData.elbow.localToWorld(new V(0, -.17, -.12)).y.toFixed(2);
+    out.prepTip = +p.racket.localToWorld(new V(0, .54, 0)).y.toFixed(2); out.prepYaw = +p.visualYaw.toFixed(2);
+    const held = () => [p.arms[1], p.arms[1].userData.elbow, p.racket].map(j => j.quaternion.clone());
+    let prev = held(), pop = 0; p.swing('smash', contact);
+    for (let i = 0; i < 90; i++) { step(1); const q = held(); q.forEach((x, k) => pop = Math.max(pop, x.angleTo(prev[k]))); prev = q; }
+    out.swingPop = +pop.toFixed(3); out.start = p.strokeStart;
+    // 4. 發球：準備姿勢與發球動作連續
+    p.reset(2.5, .5); p.servePrep = 'highServe'; step(60); prev = held(); pop = 0; p.swing('highServe', new V(.7, .95, 2.2));
+    for (let i = 0; i < 80; i++) { step(1); const q = held(); q.forEach((x, k) => pop = Math.max(pop, x.angleTo(prev[k]))); prev = q; }
+    out.servePop = +pop.toFixed(3);
+    return out;
+  });
+  for (const m of r.moves) {
+    assert.ok(m.kneeBack > -.03, `膝蓋不可往後折：${JSON.stringify(m)}`);
+    assert.ok(m.gap > .08, `左右腳不可交叉：${JSON.stringify(m)}`);
+    assert.ok(m.slide < .03, `踩地的腳不可滑動：${JSON.stringify(m)}`);
+  }
+  assert.ok(r.moves.find(m => m.dir[0] === 0 && m.dir[1] === 1).turn < -.8, '往後場退要側身（左肩對網）：' + JSON.stringify(r.moves));
+  assert.ok(r.racketTip > 1.3, '比賽中拍頭要舉在胸口以上：' + r.racketTip);
+  assert.ok(r.lookError < .35, '頭要轉向羽球：' + r.lookError);
+  assert.ok(r.prepW > .8 && r.leftHand > 1.3 && r.prepTip > 1.9 && r.prepYaw < -.3, '頭頂球準備：' + JSON.stringify(r));
+  assert.ok(r.start > .1 && r.swingPop <= .65, '揮拍接續準備動作、不可單幀翻轉：' + JSON.stringify(r));
+  assert.ok(r.servePop <= .65, '發球準備與發球要連續：' + r.servePop);
+}));
+
 test('第三期：飛撲、撲球、跳殺使用實拍；飛撲側倒不穿地，結束後骨盆回正', { timeout: 60000 }, () => withPage('phase3', {}, async page => {
   const r = await page.eval(async () => {
     const g = __game; await g.motionReady; g.renderer.setAnimationLoop(null);
