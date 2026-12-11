@@ -12,7 +12,7 @@ export const ABILITIES = [
 ];
 const KEY = 'growth12';
 const avg = a => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : null);
-const pct = (n, d) => Math.round((100 * n) / d);
+const pct = (n, d) => Math.max(0, Math.min(100, Math.round((100 * n) / d)));
 
 /** 由一場比賽的統計與出拍時機分布算出各項能力；資料太少的項目為 null（不列入）。 */
 export function measure(stats, tally) {
@@ -22,9 +22,9 @@ export function measure(stats, tally) {
     reach: stats.incoming >= 3 ? pct(stats.reached, stats.incoming) : null,
     reaction: stats.reaction.length >= 3 ? Math.round(Math.max(0, Math.min(100, (100 * (0.65 - reaction)) / 0.5))) : null,
     reactionSec: reaction,
-    receive: stats.receive.length >= 2 ? Math.round(avg(stats.receive)) : null,
-    support: stats.support.length >= 2 ? Math.round(avg(stats.support)) : null,
-    choice: stats.choice.length >= 2 ? Math.round(avg(stats.choice)) : null,
+    receive: stats.receive.length >= 2 ? Math.max(0, Math.min(100, Math.round(avg(stats.receive)))) : null,
+    support: stats.support.length >= 2 ? Math.max(0, Math.min(100, Math.round(avg(stats.support)))) : null,
+    choice: stats.choice.length >= 2 ? Math.max(0, Math.min(100, Math.round(avg(stats.choice)))) : null,
   };
 }
 
@@ -34,7 +34,7 @@ export function record(entry) { const h = history(); h.push(entry); storage.writ
 /** 每項能力的近況（最近 5 場平均）、與再前 5 場的差、最近 10 場的走勢。 */
 export function summary(h = history()) {
   return ABILITIES.map(A => {
-    const vals = h.map(e => e.a[A.key]).filter(x => Number.isFinite(x)), now = avg(vals.slice(-5)), before = avg(vals.slice(-10, -5));
+    const vals = h.map(e => e.a[A.key]).filter(x => Number.isFinite(x)).map(x => Math.max(0, Math.min(100, x))), now = avg(vals.slice(-5)), before = avg(vals.slice(-10, -5));
     return { ...A, now: now == null ? null : Math.round(now), change: now != null && before != null ? Math.round(now - before) : null, trend: vals.slice(-10), n: vals.length };
   });
 }

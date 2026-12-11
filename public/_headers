@@ -19,9 +19,9 @@
   Cache-Control: no-cache
 
 /assets/*
-  Cache-Control: public, max-age=604800
+  Cache-Control: no-cache
 
-# 球員模型與動作會隨版本更新，每次重新驗證（! 先移除上面 /assets/* 的 7 天快取）
+# 球員模型與動作會隨版本更新，每次重新驗證（assets 全面 no-cache，避免新程式配舊函式庫）
 /assets/models/*
   ! Cache-Control
   Cache-Control: no-cache

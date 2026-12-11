@@ -34,7 +34,7 @@ export const avatarPresets=[
  {gender:'female',skin:'#965f47',style:'bun',hair:'#332733'}
 ];
 export const hairLock=new T.SphereGeometry(1,14,10);
-export const hairCap=new T.SphereGeometry(.178,24,14,0,Math.PI*2,0,1.36);
+export const hairCap=new T.SphereGeometry(.248,32,18,0,Math.PI*2,0,1.36);
 export function setupAvatar(player){
  const editor=el('avatarEditor'),preset=el('avatarPreset');
  const fields={gender:el('avatarGender'),skin:el('avatarSkin'),style:el('avatarStyle'),hair:el('avatarHair')};
@@ -47,11 +47,11 @@ export function setupAvatar(player){
  fields.style.value=Object.hasOwn(hairStyles,saved.style)?saved.style:defaults.style;
  fields.skin.value=color(saved.skin)?saved.skin:defaults.skin;
  fields.hair.value=color(saved.hair)?saved.hair:defaults.hair;
- let renderer,scene,camera,bust;
+ let renderer,scene,camera,bust,portraitQueued=false;
  function portrait(){
   if(!editor.open)return;
   if(!renderer){
-   renderer=new T.WebGLRenderer({canvas:el('avatarPortrait'),antialias:true});
+   try{renderer=new T.WebGLRenderer({canvas:el('avatarPortrait'),antialias:true})}catch{return}
    renderer.setSize(240,280,false);
    scene=new T.Scene();scene.background=new T.Color(0x263c45);
    scene.add(new T.HemisphereLight(0xfff7ed,0xbfced3,1.9));
@@ -76,7 +76,8 @@ export function setupAvatar(player){
   const look=Object.fromEntries(Object.entries(fields).map(([key,input])=>[key,input.value]));
   const index=avatarPresets.findIndex(item=>Object.keys(fields).every(key=>item[key]===look[key]));
   preset.value=index<0?'custom':String(index);
-  player.setAppearance(look);portrait();
+  player.setAppearance(look);
+  if(!portraitQueued){portraitQueued=true;requestAnimationFrame(()=>{portraitQueued=false;portrait()})}
   if(save)storage.write('avatar',look);
  }
  preset.onchange=()=>{
@@ -94,7 +95,7 @@ export function setupAvatar(player){
 // Rigid skin weights batch opaque kit pieces while the original joint transforms
 // continue to drive poses, racket contact, and replay.
 export function playerBatch(parts,bones){
- const positions=[],normals=[],colors=[],indices=[],joints=[],weights=[];
+ const positions=[],normals=[],colors=[],indices=[],joints=[],weights=[],ranges=[];
  const pos=v(),normal=v(),color=new T.Color();
  for(const [source,bone] of parts){
   const relative=new T.Matrix4().copy(bone.matrixWorld).invert().multiply(source.matrixWorld);
@@ -109,6 +110,9 @@ export function playerBatch(parts,bones){
    colors.push(color.r,color.g,color.b);joints.push(j,0,0,0);weights.push(1,0,0,0);
   }
   for(let i=0;i<(g.index?.count??attrs.position.count);i++)indices.push(offset+(g.index?g.index.getX(i):i));
+  const mult=new Float32Array(attrs.position.count*3).fill(1);
+  if(attrs.color)for(let i=0;i<attrs.position.count;i++){const c=_batchColor.fromBufferAttribute(attrs.color,i);mult.set([c.r,c.g,c.b],i*3)}
+  ranges.push({material:source.material,start:offset,count:attrs.position.count,mult});
   source.layers.disable(0);
  }
  const g=new T.BufferGeometry();g.setIndex(indices);
@@ -117,7 +121,7 @@ export function playerBatch(parts,bones){
  g.setAttribute('skinWeight',new T.Float32BufferAttribute(weights,4));
  const batch=new T.SkinnedMesh(g,_kitMaterial);
  batch.bind(new T.Skeleton(bones,bones.map(()=>new T.Matrix4())),new T.Matrix4());
- batch.frustumCulled=false;batch.castShadow=true;return batch;
+ batch.frustumCulled=false;batch.castShadow=true;batch.userData.ranges=ranges;return batch;
 }
 export const _batchColor=new T.Color(),_kitMaterial=new T.MeshStandardMaterial({vertexColors:true,roughness:.86});
 export function batchPlayer(p){
@@ -163,6 +167,8 @@ export function captureTime(progress,duration,marker,start=0,strokeDur=null,p0=0
 // surfaces once in bind space, then share the geometry across all four clones.
 export function mergeMotionBody(scene,mergeGeometries){
  const parts=[];
+ let textured=false;scene.traverse(o=>{if(o.isSkinnedMesh&&o.material.map)textured=true});
+ if(textured)return;
  scene.traverse(o=>{if(o.isSkinnedMesh&&o.material.name!=='Face')parts.push(o)});
  const geometries=parts.map(part=>{
   const g=part.geometry.clone(),role=part.material.name;
@@ -232,7 +238,7 @@ export class MotionPlayer{
   this.baseParts=new Set();
   const mark=o=>{
    if(o===player.skirt||o===player.racket)return;
-   if(o===player.head){this.baseParts.add(player.face);return}
+   if(o===player.head){o.traverse(c=>{if(c.isMesh)this.baseParts.add(c)});return}
    if(o.isMesh&&o.material.isMeshStandardMaterial&&!o.material.map)this.baseParts.add(o);
    for(const c of o.children)if(!c.isSkinnedMesh)mark(c);
   };
@@ -254,12 +260,20 @@ export class MotionPlayer{
   skeleton.bones=bones;
   for(const surface of surfaces){
    const role=surface.material.name;
-   surface.material=role==='Face'?this.skin:body;
+   if(surface.material.map){
+    const m=surface.material.clone();
+    m.onBeforeCompile=shader=>{
+     shader.uniforms.teamTone={value:teamTone};
+     shader.fragmentShader='uniform vec3 teamTone;\n'+shader.fragmentShader.replace(
+      '#include <map_fragment>','#include <map_fragment>\n{vec3 c=diffuseColor.rgb;float red=smoothstep(2.0,2.8,c.r/max(c.g,0.001))*step(0.18,c.r)*step(c.g,0.5);diffuseColor.rgb=mix(c,teamTone*(0.35+c.r*0.95),red);}');
+    };
+    surface.material=m;
+   }else surface.material=role==='Face'?this.skin:body;
    surface.frustumCulled=false;surface.castShadow=true;surface.bind(skeleton,new T.Matrix4());
    (role==='Face'?player.head:player.root).add(surface);
   }
   this.turn=new T.Quaternion();this.inverseTurn=new T.Quaternion();this.rotation=new T.Quaternion();
-  this.blend=1;this.posed=false;this.state='idle';player.drawRevision=-1;
+  this.blend=0;this.posed=false;this.state='idle';player.drawRevision=-1;this.surfaces=surfaces;
   // 實拍腿部動作的權重：往前快跑＝1（實拍跑步），側移、後退、慢速調整＝0（程序化步伐）。
   this.legMocap=1;player.footwork=new Footwork(player);
   // 持拍準備姿勢：拍頭舉到頭部高度、在持拍側，非持拍手在身前張開保持平衡（取代實拍待機與側移時垂下的手）。
@@ -482,7 +496,13 @@ export async function loadMotionPlayers(game){
     parser.cache.add('animation:'+index,clip);
    }
   }}));
-  const asset=await loader.loadAsync('./assets/models/player.glb');
+  let asset;
+  try{ // 線上版模型以 base64 文字檔存放（GitHub 連接器無法推二進位檔）
+   const b64=await (await fetch('./assets/models/player.glb.b64')).text();
+   const bin=atob(b64.trim()),bytes=new Uint8Array(bin.length);
+   for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
+   asset=await loader.parseAsync(bytes.buffer,'./assets/models/');
+  }catch{asset=await loader.loadAsync('./assets/models/player.glb')}
   const names=['idle','ready','run','split-step','lunge'];
   const clips=names.map(name=>asset.animations.find(clip=>clip.name===name));
   const run=asset.parser.json.animations.find(clip=>clip.name==='run')?.extras?.metresPerSecond;
@@ -496,7 +516,14 @@ export async function loadMotionPlayers(game){
    if(Number.isInteger(marker?.contactFrame)&&marker.contactFrame>0&&Number.isFinite(marker.fps)&&marker.fps>0&&marker.contactFrame/marker.fps<clip.duration)
     optional.push({clip,marker});
   }
-  for(const team of game.match.roster)for(const p of team){p.motion=new MotionPlayer(p,game,clone(asset.scene),clips,run,optional);p.watch=game.match.ball.model}
+  const built=[];
+  try{
+   for(const team of game.match.roster)for(const p of team)built.push([p,new MotionPlayer(p,game,clone(asset.scene),clips,run,optional)]);
+  }catch(error){
+   for(const [p,motion] of built){for(const surface of motion.surfaces)surface.removeFromParent();p.motion=undefined;p.drawRevision=-1}
+   throw error;
+  }
+  for(const [p,motion] of built){p.motion=motion;p.watch=game.match.ball.model}
   return true;
  }catch(error){console.warn('球員動捕素材未載入，使用原有骨架動畫。',error);return false}
 }
@@ -505,6 +532,7 @@ export class Player{
   this.root=new T.Group();scene.add(this.root);this.root.position.z=z;
   this.model=new T.Group();this.root.add(this.model);if(z<0)this.model.rotation.y=Math.PI;
   const skin=mat(0xce946d),kit=mat(color),dark=mat(0x19303e),white=mat(0xeaf2ed);
+  skin.roughness=.58;kit.roughness=.78;dark.roughness=.82;white.roughness=.7;
   this.side=Math.sign(z);
   const joint=(parent,x,y,z)=>{const g=new T.Bone();parent.add(g);g.position.set(x,y,z);return g};
   this.pelvisRig=joint(this.model,0,0,0);
@@ -537,21 +565,34 @@ export class Player{
   mesh(this.pelvisRig,new T.CapsuleGeometry(.17,.12,5,14),dark,0,.84,0).scale.x=1.2;
   this.head=joint(this.upperBody,0,1.62,-.035);
   this.face=mesh(this.head,new T.SphereGeometry(.173,20,16),skin);
-  this.skinMaterial=skin;this.hairMaterial=mat(0x282127);
+  this.skinMaterial=skin;this.hairMaterial=mat(0x282127);this.hairMaterial.roughness=.5;this.hairShade=mat(0x1c161c);this.hairShade.roughness=.55;
   this.haircut=new T.Group();this.head.add(this.haircut);
   const number=({[0x248cf4]:'07',[0x20d8bc]:'12',[0xf55747]:'09',[0xf99561]:'18'})[color];
+  this.build=({'07':1,'12':.94,'09':1.06,'18':.98})[number]||1;
   const jersey=lettering(this.upperBody,number,.26,.16);jersey.position.set(0,1.24,.174);
   const collar=mesh(this.upperBody,new T.TorusGeometry(.105,.018,6,18),white,0,1.43,-.015);collar.rotation.x=Math.PI/2;
+  const eyeWhite=mat(0xf6f2ea);eyeWhite.roughness=.35;
+  const blush=new T.MeshStandardMaterial({color:0xd98a6a,roughness:.9,transparent:true,opacity:.45});
   for(const eye of [-1,1]){
-   mesh(this.head,new T.SphereGeometry(.016,8,6),dark,eye*.068,.015,-.159);
-   const brow=mesh(this.head,hairLock,this.hairMaterial,eye*.066,.046,-.155);
-   brow.scale.set(.032,.007,.009);brow.rotation.z=eye*.10;
+   const white2=mesh(this.head,new T.SphereGeometry(.036,14,12),eyeWhite,eye*.090,.005,-.205);white2.scale.set(1,1.3,.55);
+   const iris=mesh(this.head,new T.SphereGeometry(.024,12,10),mat(0x9a5a24),eye*.090,.005,-.222);iris.scale.set(1,1.25,.5);
+   mesh(this.head,new T.SphereGeometry(.012,10,8),dark,eye*.090,.005,-.234);
+   mesh(this.head,new T.SphereGeometry(.008,6,5),eyeWhite,eye*.082,.018,-.242);
+   mesh(this.head,new T.SphereGeometry(.0045,6,5),eyeWhite,eye*.098,-.008,-.240);
+   const lid=mesh(this.head,hairLock,dark,eye*.090,.048,-.215);lid.scale.set(.040,.009,.012);lid.rotation.z=eye*-.12;
+   const brow=mesh(this.head,hairLock,this.hairMaterial,eye*.090,.078,-.205);
+   brow.scale.set(.034,.0085,.010);brow.rotation.z=eye*.14;
+   const cheek=mesh(this.head,new T.SphereGeometry(.040,10,8),blush,eye*.140,-.055,-.175);cheek.scale.set(1,.7,.4);
   }
-  const lip=mat(0x88574c);
-  for(const side of [-1,1])bar(this.head,v(0,-.068,-.159),v(side*.034,-.063,-.157),.0045,lip);
-  mesh(this.head,new T.SphereGeometry(.035,8,6),skin,0,-.016,-.177);
+  const lip=mat(0x9a5a4a);
+  for(const side of [-1,1])bar(this.head,v(0,-.092,-.215),v(side*.038,-.084,-.210),.006,lip);
+  const band=mesh(this.head,new T.TorusGeometry(.238,.026,8,36),kit,0,.10,-.01);
+  band.rotation.x=Math.PI/2-.18;band.scale.set(1,1.06,1);
+  const bandStripe=mesh(this.head,new T.TorusGeometry(.240,.008,6,36),white,0,.116,-.016);
+  bandStripe.rotation.x=Math.PI/2-.18;bandStripe.scale.set(1,1.06,1);
+  mesh(this.head,new T.SphereGeometry(.028,8,6),skin,0,-.025,-.232);
   for(const side of [-1,1]){
-   const ear=mesh(this.head,new T.SphereGeometry(.039,8,6),skin,side*.163,-.008,.005);ear.scale.set(.5,1,.72);
+   const ear=mesh(this.head,new T.SphereGeometry(.050,8,6),skin,side*.225,-.01,.005);ear.scale.set(.5,1,.72);
    bar(this.upperBody,v(side*.211,1.35,.082),v(side*.16,1.04,.075),.015,white);
   }
   const hem=[[.139,.72],[.216,.74],[.198,.82],[.176,.93],[.17,.95]];
@@ -579,7 +620,7 @@ export class Player{
    limb(elbow,wrist,[[0,.047],[.22,.056],[.55,.047],[1,.033]],skin);
    mesh(elbow,new T.SphereGeometry(.045,12,8),skin,wrist.x,wrist.y,wrist.z).scale.set(.84,1.14,1);
    elbow.rotation.x=.55;
-   bar(elbow,v(0,-.123,-.087),v(0,-.149,-.105),.058,white);
+   bar(elbow,v(0,-.123,-.087),v(0,-.149,-.105),.058,kit);
    this.arms.push(shoulder);shoulder.userData.elbow=elbow;
    if(side===1){this.racket=joint(elbow,0,-.17,-.12);this.racket.rotation.x=-1.6}
   }
@@ -608,23 +649,47 @@ export class Player{
    ...this.legs.flatMap(l=>[l.hip,l.knee,l.shoe,l.toe]),...this.arms.flatMap(a=>[a,a.userData.elbow]),this.racket];
  }
  setAppearance(look){
-  this.kitRevision=(this.kitRevision||0)+1;
+  const structural=!this.appearance||this.appearance.gender!==look.gender||this.appearance.style!==look.style;
+  this.appearance={...look};
   if(this.motion)this.motion.skin.color.set(look.skin);
-  this.skinMaterial.color.set(look.skin);this.hairMaterial.color.set(look.hair);
+  this.skinMaterial.color.set(look.skin);this.hairMaterial.color.set(look.hair);this.hairShade.color.set(look.hair).multiplyScalar(.68);
+  if(structural||!this.batches)this.kitRevision=(this.kitRevision||0)+1;
+  else for(const batch of this.batches){
+   const attr=batch.geometry.attributes.color;let dirty=false;
+   for(const range of batch.userData.ranges||[]){
+    if(range.material!==this.skinMaterial&&range.material!==this.hairMaterial)continue;
+    const c=range.material.color;
+    for(let i=0;i<range.count;i++){const o=(range.start+i)*3;attr.array[o]=c.r*range.mult[i*3];attr.array[o+1]=c.g*range.mult[i*3+1];attr.array[o+2]=c.b*range.mult[i*3+2]}
+    dirty=true;
+   }
+   if(dirty)attr.needsUpdate=true;
+  }
   const female=look.gender==='female';this.skirt.visible=female;
-  this.head.scale.set(female?.94:1,female?1.025:1,1);
-  this.shirt.scale.x=female?.94:1;
+  this.head.scale.set(female?1.02:1.06,female?1.0:1.02,1.04);
+  this.shirt.scale.x=(female?.94:1)*(this.build||1);
   if(this.hairStyle===look.style)return;
-  this.hairStyle=look.style;this.haircut.clear();
-  const lock=(x,y,z,w,h,d,tilt=0)=>{
-   const part=mesh(this.haircut,hairLock,this.hairMaterial,x,y,z);
+  this.hairStyle=look.style;this.haircut.clear();this.haircut.scale.setScalar(1.18);
+  const lock=(x,y,z,w,h,d,tilt=0,shade=false)=>{
+   const part=mesh(this.haircut,hairLock,shade?this.hairShade:this.hairMaterial,x,y,z);
    part.scale.set(w,h,d);part.rotation.z=tilt;return part;
   };
-  const cap=mesh(this.haircut,hairCap,this.hairMaterial,0,.01,0);
-  cap.rotation.x=.22;
-  if(look.style==='sweep'){
-   lock(-.027,.118,-.092,.14,.059,.094,-.32);
-   lock(.087,.109,-.063,.073,.050,.084,.42);
+  const spike=(x,y,z,len,tiltZ,tiltX=0,shade=false)=>{
+   const part=lock(x,y,z,.052,len,.058,tiltZ,shade);part.rotation.x=tiltX;return part;
+  };
+  const cap=mesh(this.haircut,hairCap,this.hairMaterial,0,.014,0);
+  cap.rotation.x=.22;cap.scale.set(1.02,1.1,1.04);
+  if(look.style==='crop'||look.style==='sweep'){
+   const sweep=look.style==='sweep'?1:0;
+   spike(-.10,.16,-.10,.11,.55,-.3);spike(-.035,.185,-.115,.12,.22,-.35);
+   spike(.04,.19,-.11,.12,-.15,-.35);spike(.11,.165,-.09,.105,-.5,-.3);
+   spike(-.135,.12,-.05,.10,.8,-.15,true);spike(.145,.125,-.045,.10,-.85,-.15,true);
+   spike(-.07,.20,-.02,.115,.35,-.1);spike(.015,.215,-.01,.12,.05,-.08);
+   spike(.09,.20,.01,.11,-.35,-.05,true);
+   spike(-.05,.19,.07,.105,.3,.25,true);spike(.06,.185,.08,.10,-.3,.3);
+   lock(-.09,.085,-.155,.075,.085,.06,.35-sweep*.3);
+   lock(.005,.095,-.165,.08,.09,.06,.05-sweep*.35);
+   lock(.095,.08,-.15,.07,.08,.058,-.35-sweep*.3,true);
+   for(const side of [-1,1])lock(side*.175,.0,-.01,.045,.11,.085,side*.08);
   }else if(look.style==='curls'){
    for(let row=0;row<2;row++){
     const count=row?6:10,r=row?.079:.135;
@@ -639,13 +704,15 @@ export class Player{
    for(const side of [-1,1])lock(side*.14,.004,-.014,.049,.14,.09,-side*.09);
    lock(-.04,.107,-.105,.115,.046,.069,-.23);
   }else if(look.style==='pony'){
-   lock(0,.114,.142,.066,.067,.065);
-   lock(0,.016,.197,.067,.137,.066).rotation.x=-.28;
+   lock(0,.118,.142,.07,.07,.068);
+   lock(0,.03,.20,.064,.12,.062).rotation.x=-.24;
+   lock(0,-.09,.235,.052,.11,.05).rotation.x=-.12;
   }else if(look.style==='bun'){
-   lock(0,.163,.104,.094,.092,.088);
+   lock(0,.168,.104,.10,.098,.094);
+   lock(0,.10,.13,.075,.07,.07);
   }
  }
- reset(z,x=0){this.motion?.reset();this.whip=null;this.visualYaw=this.side<0?Math.PI:0;this.servePrep=null;this.prepBlend=0;this.expect=null;this.prepW=0;this.prepF=.1;this.prepClip='over';this.strokeStart=0;this.swingAge=0;this.root.position.set(x,0,z);this.vel.set(0,0,0);this.target=null;this.phase=0;this.stroke=0;this.split=0;this.jump=0;this.lunge=0;this.pounce=0;this.pounceMode=null;this.dive=null;this.pelvisRig.rotation.x=0;this.contactTarget=null;this.footAnchors=[null,null];this.pose(0)}
+ reset(z,x=0){this.motion?.reset();this.whip=null;this.jointPrev=null;this.accel=null;this.yawVel=0;this.modelYaw=null;this.visualYaw=this.side<0?Math.PI:0;this.servePrep=null;this.prepBlend=0;this.expect=null;this.prepW=0;this.prepF=.1;this.prepClip='over';this.strokeStart=0;this.swingAge=0;this.root.position.set(x,0,z);this.vel.set(0,0,0);this.target=null;this.phase=0;this.stroke=0;this.split=0;this.jump=0;this.lunge=0;this.pounce=0;this.pounceMode=null;this.dive=null;this.pelvisRig.rotation.x=0;this.contactTarget=null;this.footAnchors=[null,null];this.pose(0)}
  // 低而前方、或需大幅伸展的球以弓箭步上前（持拍腳在前）。
  lowFront(point){const d=point.clone().sub(this.root.position),forward=-d.z*this.side;return point.y<1.15&&(forward>.35||Math.hypot(d.x,d.z)>.72)}
  startJump(h=.33){if((this.jump||0)>0)return;this.jumpT=2*Math.sqrt(2*h/9.81);this.jump=this.jumpT;this.footAnchors=[null,null]}
@@ -796,20 +863,25 @@ export class Player{
   const retreat=Math.max(0,this.vel.z*facing)/4.4;
   const torsoTurn=retreat*.7*(this.vel.x*facing<0?-1:1);
   const smash=this.shot==='smash'?swing:0,net=this.shot==='kill'?swing:0;
-  this.model.rotation.y=(facing<0?Math.PI:0)+torsoTurn-this.vel.x*facing*.085-swing*(this.soft?.18:.56);
+  const modelYaw=(facing<0?Math.PI:0)+torsoTurn-this.vel.x*facing*.085-swing*(this.soft?.18:.56);
+  this.modelYaw??=modelYaw;
+  if(dt>0)this.modelYaw+=(modelYaw-this.modelYaw)*(1-Math.exp(-dt*13));
+  this.model.rotation.y=this.modelYaw;
   // 發球落點與拍別沿用原朝向；顯示骨架依實際步速逐步轉髖。
   const baseYaw=facing<0?Math.PI:0;
   // 往後場退：身體側過來、左肩對網（持拍側在後），步法變成側身滑步；揮拍到擊球點時轉回正面。
   const uncoil=this.stroke>0?T.MathUtils.smoothstep(1-this.stroke/dur,0,CONTACT_AT):0;
   const retreatYaw=-1.2*T.MathUtils.smoothstep(Math.max(0,this.vel.z*facing),.4,2.2)*(1-uncoil);
   const targetYaw=baseYaw+(this.prepClip==='over'?T.MathUtils.lerp(retreatYaw,-.5,this.prepW||0):retreatYaw)-this.vel.x*facing*.075-follow*.20;
-  this.visualYaw??=baseYaw;
-  const turnRate=this.stroke>0?9:5;this.visualYaw+=T.MathUtils.clamp(targetYaw-this.visualYaw,-turnRate*dt,turnRate*dt);
+  this.visualYaw??=baseYaw;this.yawVel??=0;
+  if(dt>0){const omega=this.stroke>0?11:7.5;
+   this.yawVel+=((targetYaw-this.visualYaw)*omega*omega-2*omega*this.yawVel)*dt;
+   this.yawVel=T.MathUtils.clamp(this.yawVel,-9,9);this.visualYaw+=this.yawVel*dt;}
   this.pelvisRig.rotation.y=this.visualYaw-this.model.rotation.y;
   const heading=this.visualYaw,cs=Math.cos(heading),sn=Math.sin(heading);
   const vx=this.vel.x*cs-this.vel.z*sn,vz=this.vel.x*sn+this.vel.z*cs;
   const pelvis=.735-weight*.035+.018*weight*Math.cos(this.phase*2)-.135*net*(1-air)-.035*landing+.045*smash-.17*lunge-(dive?.26*pounce:.11*absorb);
-  const beforeJump=this.jump||0;this.jump=Math.max(0,beforeJump-dt);if(beforeJump>0&&!this.jump)this.split=.16;const jumpY=this.jumpHeight();this.model.position.y=pelvis-.83+jumpY+hop;
+  const beforeJump=this.jump||0;this.jump=Math.max(0,beforeJump-dt);if(beforeJump>0&&!this.jump){this.split=.16;this.squash=1}const jumpY=this.jumpHeight();this.model.position.y=pelvis-.83+jumpY+hop;
   this.chest.rotation.y=(this.backhand?1:-1)*(this.soft?.16:.36)*swing+.26*follow*smash;
   this.chest.rotation.x=-.035-.055*weight-.19*net+.10*follow*smash-.13*lunge-(dive?.38:.2)*pounce;
   this.chest.rotation.z=-vx*.016;
@@ -916,8 +988,49 @@ export class Player{
   else held.forEach((joint,i)=>{const prev=this.armPrev[i],angle=prev.angleTo(joint.quaternion),max=72*dt;if(angle>max)joint.quaternion.copy(prev.slerp(joint.quaternion,max/angle));prev.copy(joint.quaternion)});
   // 實拍腿部接手期間，踩地點跟著顯示的腳走，切回步伐時不會跳。
   if(fw&&dt>0&&(!footFree||this.motion.legMocap>.95))fw.sync();
+  if(dt>0){
+   this.smoothJoints??=[[this.chest,7,99],[this.upperBody,7,99],[this.head,8,1.6],
+    ...this.legs.flatMap(l=>[[l.hip,11,1.8],[l.knee,12,1.8]]),
+    ...this.arms.flatMap(a=>[[a,16,99],[a.userData.elbow,17,99]]),[this.racket,20,99]];
+   const capScale=this.dive?1.6:1;
+   this.jointPrev??=this.smoothJoints.map(([j])=>j.quaternion.clone());
+   this.smoothJoints.forEach(([joint,cap,strokeScale],i)=>{
+    const prev=this.jointPrev[i],angle=prev.angleTo(joint.quaternion),max=cap*(this.stroke>0?strokeScale:capScale)*dt;
+    if(angle>max)joint.quaternion.copy(prev.slerp(joint.quaternion,max/angle));
+    prev.copy(joint.quaternion);
+   });
+  }
   // 地板保護：揮拍、弓箭步、隨揮的實拍腿可能讓腳踩進地板，整個人往上抬回地面。
   if(this.motion&&!this.dive&&(this.stroke>0||this.lunge>0||this.motion.tail||this.motion.fade)){let low=Infinity;for(const {shoe} of this.legs)low=Math.min(low,shoe.getWorldPosition(_lk).y);if(low<.06)this.pelvisRig.position.y+=.06-low}
+  if(dt>0){
+   this.animT=(this.animT||0)+dt;
+   const prev=this.prevVel||this.vel.clone();
+   const ax=T.MathUtils.clamp((this.vel.x-prev.x)/dt,-14,14),az=T.MathUtils.clamp((this.vel.z-prev.z)/dt,-14,14);
+   this.prevVel=this.vel.clone();
+   const latA=ax*cs-az*sn,fwdA=-(ax*sn+az*cs);
+   this.chest.rotation.z+=T.MathUtils.clamp(-latA*.010,-.14,.14);
+   this.chest.rotation.x+=T.MathUtils.clamp(fwdA*.006,-.09,.09);
+   const swayK=1-Math.exp(-dt*7);
+   const hairX=T.MathUtils.clamp(vz*.045+fwdA*.012,-.35,.35),hairZ=T.MathUtils.clamp(vx*.05+latA*.012,-.35,.35);
+   this.haircut.rotation.x+=(hairX-this.haircut.rotation.x)*swayK;
+   this.haircut.rotation.z+=(hairZ-this.haircut.rotation.z)*swayK;
+   if(this.skirt.visible){
+    this.skirt.rotation.x+=(hairX*.8-this.skirt.rotation.x)*swayK;
+    this.skirt.rotation.z+=(hairZ*.8-this.skirt.rotation.z)*swayK;
+   }
+   if(speed<.25&&!this.stroke&&!this.dive&&!this.jump&&!(this.pounce>0)){
+    const ready=this.split>0||this.servePrep;
+    this.model.position.y+=ready?.012*Math.abs(Math.sin(this.animT*7)):.007*Math.sin(this.animT*2.3);
+   }
+   if(this.squash>0){this.squash=Math.max(0,this.squash-dt*5);
+    const sq=Math.sin(Math.PI*Math.min(1,this.squash))*.05;
+    this.model.scale.set(1+sq*.6,1-sq,1+sq*.6);
+   }else this.model.scale.set(1,1,1);
+   if(!this.stroke&&!this.dive)this.racket.rotation.z+=.05*Math.sin(this.animT*2.6+this.phase);
+   const hgt=this.jumpHeight();
+   this.contactShadow.scale.setScalar(1/(1+hgt*1.1));
+   this.contactShadow.material.opacity=.33/(1+hgt*1.6);
+  }
   if(this.motion)this.lookAround(dt);
   if(display)this.motion?.correctLiftTorso();
  }
@@ -939,13 +1052,16 @@ export class Player{
  update(dt,keys,analog=null){
   if(this.dive){const D=this.dive,t=D.t,sp=t<.08?1.5+t/.08*2.2:t<.42?3.7:t<.72?3.7*(1-(t-.42)/.3):0,pos=this.root.position;
    this.vel.copy(D.dir).multiplyScalar(sp);pos.addScaledVector(this.vel,dt);pos.set(T.MathUtils.clamp(pos.x,-3.3,3.3),0,this.side*T.MathUtils.clamp(pos.z*this.side,.14,7.2));this.pose(dt);return}
-  const pos=this.root.position,dir=v(Number(keys.has('KeyD'))-Number(keys.has('KeyA')),0,Number(keys.has('KeyS'))-Number(keys.has('KeyW')));
+  const pos=this.root.position,dir=v(Number(keys.has('KeyD')||keys.has('ArrowRight'))-Number(keys.has('KeyA')||keys.has('ArrowLeft')),0,Number(keys.has('KeyS')||keys.has('ArrowDown'))-Number(keys.has('KeyW')||keys.has('ArrowUp')));
   if(analog&&!dir.lengthSq())dir.copy(analog);
   let speed=this.maxSpeed||4.4;if(dir.lengthSq())this.target=null;
   if(this.target){dir.subVectors(this.target,pos);speed=Math.min(speed,Math.sqrt(2*17*dir.length()),dir.length()*7);if(dir.length()<.045){pos.copy(this.target);this.target=null;dir.set(0,0,0);this.vel.set(0,0,0)}}
   const strength=Math.min(1,dir.length());const wanted=dir.normalize().multiplyScalar(speed*(this.target?1:strength));
-  const braking=wanted.dot(this.vel)<this.vel.lengthSq();const change=wanted.sub(this.vel).clampLength(0,(braking?20:13)*dt*(this.jump||this.pounceHeight()>0?.2:this.diving()?.35:1));
-  this.vel.add(change);pos.addScaledVector(this.vel,dt);
+  const braking=wanted.dot(this.vel)<this.vel.lengthSq();
+  const accelCap=(braking?20:13)*(this.jump||this.pounceHeight()>0?.2:this.diving()?.35:1);
+  const wantAccel=wanted.sub(this.vel).divideScalar(Math.max(dt,.001)).clampLength(0,accelCap);
+  this.accel??=v();this.accel.lerp(wantAccel,1-Math.exp(-dt*16)).clampLength(0,accelCap);
+  this.vel.addScaledVector(this.accel,dt);pos.addScaledVector(this.vel,dt);
   const x=T.MathUtils.clamp(pos.x,-3.05,3.05),z=this.side*T.MathUtils.clamp(pos.z*this.side,.14,6.7);if(x!==pos.x)this.vel.x=0;if(z!==pos.z)this.vel.z=0;pos.set(x,0,z);
   this.pose(dt);
  }

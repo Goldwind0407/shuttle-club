@@ -46,6 +46,7 @@ export function simulate({ start, dir, u, w, seconds, record = false }) {
       if (netHeight === Infinity) netHeight = hh;
       if (record && !fault) {
         const nx = sx + dx * netRange;
+        if (Math.abs(nx) > NET.post) fault = 'net'; // 從網柱外側繞過：依規則犯規，球照常飛完再判
         if (Math.abs(nx) <= NET.post) {
           const top = netTop(nx);
           if (hh < top + NET.radius) {
@@ -78,24 +79,46 @@ export function solveLaunch(start, aim, kind, airTarget = false) {
   const ddx = aim[0] - start[0], ddz = aim[2] - start[2], distance = Math.hypot(ddx, ddz);
   const dir = distance > 1e-9 ? [ddx / distance, ddz / distance] : [0, -Math.sign(start[2] || 1)];
   const endY = airTarget ? aim[1] : 0;
-  let time = (STEEP[kind] || 1.6) * (.79 + .025 * distance), u = 0, w = 0;
   const fly = (uu, ww, t) => simulate({ start, dir, u: uu, w: ww, seconds: t });
-  // 過不了網就把飛行時間拉長（球路變高、變慢），每次只加 0.04 秒，剛好過網就停，殺球不會因此慢太多。
-  for (let attempt = 0; attempt < 25; attempt++) {
-    u = distance / time; w = (4.905 * time * time + endY - start[1]) / time;
-    for (let i = 0; i < 9; i++) {
-      const f = fly(u, w, time), ex = distance - f.x, ey = endY - f.y;
-      if (Math.abs(ex) + Math.abs(ey) < .015) break;
-      const hu = fly(u + .05, w, time), hw = fly(u, w + .05, time);
-      const a = (hu.x - f.x) / .05, b = (hw.x - f.x) / .05, c = (hu.y - f.y) / .05, d = (hw.y - f.y) / .05, det = a * d - b * c;
-      if (Math.abs(det) < 1e-5) break;
-      u = clamp(u + (ex * d - ey * b) / det, .2, 125); w = clamp(w + (ey * a - ex * c) / det, -60, 95);
+  const solve = dist => {
+    let time = (STEEP[kind] || 1.6) * (.79 + .025 * dist), u = 0, w = 0, best = null;
+    // 過不了網就把飛行時間拉長（球路變高、變慢），每次只加 0.04 秒，剛好過網就停，殺球不會因此慢太多。
+    for (let attempt = 0; attempt < 25; attempt++) {
+      u = dist / time; w = (4.905 * time * time + endY - start[1]) / time;
+      for (let i = 0; i < 9; i++) {
+        const f = fly(u, w, time), ex = dist - f.x, ey = endY - f.y;
+        if (Math.abs(ex) + Math.abs(ey) < .015) break;
+        const hu = fly(u + .05, w, time), hw = fly(u, w + .05, time);
+        const a = (hu.x - f.x) / .05, b = (hw.x - f.x) / .05, c = (hu.y - f.y) / .05, d = (hw.y - f.y) / .05, det = a * d - b * c;
+        if (Math.abs(det) < 1e-5) break;
+        u = clamp(u + (ex * d - ey * b) / det, .2, 125); w = clamp(w + (ey * a - ex * c) / det, -60, 95);
+      }
+      const test = fly(u, w, time);
+      const err = Math.abs(test.x - dist) + Math.abs(test.y - endY);
+      if (!best || test.netHeight > best.netHeight) best = { u, w, time, netHeight: test.netHeight, err };
+      if (test.netHeight >= NET.centre + (NET_CLEAR[kind] ?? .076) && err < .08) return { u, w, time, ok: true };
+      // 垂直速度已經極端還過不了網：這個落點物理上打不到，提早止損交給淺一點的目標。
+      if (attempt >= 4 && w > 32) break;
+      time += .04;
     }
-    const test = fly(u, w, time);
-    if (test.netHeight >= NET.centre + (NET_CLEAR[kind] ?? .076) && Math.abs(test.x - distance) + Math.abs(test.y - endY) < .08) break;
-    time += .04;
+    return { ...best, ok: false };
+  };
+  const netRange = Math.abs(dir[1]) < 1e-9 ? Infinity : -start[2] / dir[1];
+  // 低點貼網挑深球物理上不存在（阻力會吃掉水平速度）：直接從淺落點求起，省下注定失敗的反求。
+  const desperate = !airTarget && start[1] < .65 && netRange > 0 && netRange < .65 && distance > 3.4;
+  let result = desperate ? { ...solve(distance * .55), distance: distance * .55 } : solve(distance);
+  if (!result.ok && !airTarget && result.netHeight < NET.centre + .04) {
+    // 沿原方向縮短落點重求，至少把球送過網落入對場，而不是保證掛網。
+    // 縮短後仍須越過球網至少 1 m，否則維持原解；貼網而過（高於網帶 4 cm）也接受。
+    for (const scale of desperate ? [.45] : [.82, .66, .52]) {
+      const dist = distance * scale;
+      if (!(dist > netRange + 1)) break;
+      const retry = solve(dist);
+      if (retry.ok || retry.netHeight >= NET.centre + .04) { result = { ...retry, distance: dist }; break; }
+      if (retry.netHeight > result.netHeight) result = { ...retry, distance: dist };
+    }
   }
-  return { u, w, dir, time, distance };
+  return { u: result.u, w: result.w, dir, time: result.time, distance: result.distance ?? distance };
 }
 
 /**
@@ -133,7 +156,7 @@ export function turnoverAngle(theta0, t, { omega, zeta } = TURNOVER) {
 // 因此會自然產生掛網與出界。σ 為「舒適擊球」時的一個標準差：[速度比例, 垂直速度 m/s, 方向 rad]。
 export const SHOT_ERROR = {
   clear: [.035, .45, .022], drop: [.02, .12, .028], smash: [.035, .62, .022], kill: [.05, .4, .035],
-  save: [.12, 1.2, .09], highServe: [.03, .35, .02], lowServe: [.04, .15, .02]
+  save: [.12, 1.2, .09], highServe: [.02, .25, .015], lowServe: [.02, .07, .01]
 };
 // 擊球點低於該球種理想高度的程度（0–1）。
 export function lowContact(kind, y) {
@@ -150,7 +173,7 @@ export function errorScale({ stretch = 0, low = 0, speed = 0, airborne = false, 
 export function gaussian(rng = Math.random) { let a = 0; while (a === 0) a = rng(); return Math.sqrt(-2 * Math.log(a)) * Math.cos(2 * Math.PI * rng()); }
 // 瞄準偏差：出手前目標點就有偏差（沿出球方向的深度、左右），σ 單位公尺。高遠球受阻力影響，速度偏差幾乎不改變落點，
 // 因此出界主要來自這裡：瞄得越靠近邊線、底線，越容易出界。
-export const AIM_ERROR = { clear: [.13, .1], smash: [.4, .16], kill: [.35, .16], drop: [.15, .12], save: [.5, .3] };
+export const AIM_ERROR = { clear: [.13, .1], smash: [.4, .16], kill: [.35, .16], drop: [.15, .12], save: [.5, .3], highServe: [.12, .08], lowServe: [.05, .04] };
 export function aimError(kind, scale, rng = Math.random) {
   const [d, s] = AIM_ERROR[kind] || [0, 0];
   return { depth: gaussian(rng) * d * scale, side: gaussian(rng) * s * scale };

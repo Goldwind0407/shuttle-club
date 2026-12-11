@@ -16,7 +16,7 @@ export class CameraController{
  }
  // 攝影機在地面上的「畫面往上」方向。俯視角接近垂直時改用攝影機的上方向，避免搖桿方向變成零而無法移動。
  groundForward(){const c=this.camera,f=c.getWorldDirection(v()).setY(0);if(f.lengthSq()<.04){const up=v(0,1,0).applyQuaternion(c.quaternion).setY(0);if(up.lengthSq()>f.lengthSq())f.copy(up)}return f.lengthSq()>1e-8?f.normalize():v(0,0,-1)}
- label(){el('mode').textContent=['底線轉播','戰術俯視','球員背後視角'][this.mode];el('hint').textContent=this.first?(isTouch()?'拖曳轉頭 · 搖桿移動':'拖曳轉頭 · WASD 移動'):isTouch()?'點地跑位':'WASD 移動 · 空白鍵揮拍 · F 吊球／放網 · K 殺球 · J 飛撲 · V 換視角'}
+ label(){el('mode').textContent=['底線轉播','戰術俯視','球員背後視角'][this.mode];el('hint').textContent=this.first?(isTouch()?'拖曳轉頭 · 搖桿移動':'拖曳轉頭 · WASD 移動'):isTouch()?'搖桿移動 · 點對場選落點':'WASD 移動 · 空白鍵揮拍 · F 吊球／放網 · K 殺球 · J 飛撲 · V 換視角'}
  toggle(){
   if(this.mode===1){this.saved.copy(this.camera.position);this.aim.copy(this.orbit.target)}
   this.mode=(this.mode+1)%3;this.first=this.mode===2;this.yaw=this.pitch=0;

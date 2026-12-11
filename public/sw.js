@@ -14,7 +14,7 @@ async function plain(response) {
 
 self.addEventListener('install', event => event.waitUntil((async () => {
   const cache = await caches.open(cacheName);
-  await Promise.all(core.map(async path => {
+  await Promise.allSettled(core.map(async path => {
     const url = new URL(path, scopeUrl).href, response = await fetch(url, { cache: 'reload' });
     if (response.ok) await cache.put(url, await plain(response));
   }));
@@ -33,7 +33,7 @@ self.addEventListener('fetch', event => {
   event.respondWith((async () => {
     const cache = await caches.open(cacheName);
     try {
-      const response = await fetch(request);
+      const response = await fetch(request, navigate ? undefined : { cache: 'no-cache' });
       // 導覽遇到轉址時會拿到 opaqueredirect，直接交給瀏覽器跟隨，不寫入快取。
       if (response.ok && response.type === 'basic') {
         const copy = response.clone();

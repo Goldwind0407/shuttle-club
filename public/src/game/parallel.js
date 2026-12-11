@@ -85,7 +85,9 @@ export class ParallelReview {
     const g = this.g, r = g.replay, d = this.data; if (!d) return;
     this.mode = mode; r.parallelWide = mode === 'mine';
     for (const m of Object.values(this.mark)) m.visible = false;
-    this.cells.visible = false; this.lines.clear();
+    this.cells.visible = false;
+    for (const l of this.lines.children) { l.geometry.dispose(); l.material.dispose(); }
+    this.lines.clear();
     if (mode === 'retry') { const cp = r.decisivePoint || r.retryPoint; if (cp) g.match.retry(cp); return; }
     const text = mode === 'mine' ? this.compareShots() : this.mapPositions(mode === 'all');
     this.say(text); r.renderFrame(0);
@@ -99,7 +101,9 @@ export class ParallelReview {
     const meIdx = d.roster.indexOf(me), mate = d.roster.find(p => p !== me && p.side === side), mateIdx = mate ? d.roster.indexOf(mate) : -1;
     const myPos = f0.players[meIdx].pos, matePos = mateIdx >= 0 ? f0.players[mateIdx].pos : null;
     const goal = [...d.frames].reverse().find(f => f.t < ev.t - 0.03 && f.goal)?.goal || null;
-    const actual = { label: '實際這一球', path: recorded(this.flightOf(ev)) };
+    const flight = this.flightOf(ev);
+    if (!flight) return '這一分沒有足夠的飛行紀錄可以分析。';
+    const actual = { label: '實際這一球', path: recorded(flight) };
     const opts = all ? [actual, ...options(ev.pos, side)] : [actual];
     // 某位置對所有選項的最差餘裕；雙打時任一人來得及就算守住。
     const team = pos => Math.min(...opts.map(o => Math.max(slackFor(pos, o.path, side), matePos ? slackFor(matePos, o.path, side) : -9)));
@@ -129,7 +133,9 @@ export class ParallelReview {
     r.cursor = ev.t; const f0 = frameAt(d.frames, ev.t), oppSide = -d.side;
     const rivals = d.roster.filter(p => p.side === oppSide).map(p => f0.players[d.roster.indexOf(p)].pos);
     const pressure = path => Math.max(...rivals.map(pos => slackFor(pos, path, oppSide)));
-    const actualFlight = this.flightOf(ev), actual = { label: '實際：' + (NAMES[ev.kind] || '回球'), path: recorded(actualFlight), actual: true };
+    const actualFlight = this.flightOf(ev);
+    if (!actualFlight) return '這一分沒有足夠的飛行紀錄可以分析。';
+    const actual = { label: '實際：' + (NAMES[ev.kind] || '回球'), path: recorded(actualFlight), actual: true };
     const list = [actual, ...options(ev.pos, oppSide)].map(o => ({ ...o, slack: pressure(o.path) }));
     for (const o of list) this.line(o.path, o.slack < -0.1 ? GOOD : o.slack < 0.15 ? MAYBE : BAD, o.actual ? 1 : 0.7);
     for (const [i, pos] of rivals.entries()) this.place(i ? this.mark.mate : this.mark.me, pos);

@@ -185,11 +185,11 @@ test('選用揮拍片段的損壞軌道不影響其餘片段', { timeout: 60000 
   } finally { fixture.close(); }
 });
 
-test('載入：沒有錯誤訊息，雙指縮放已鎖定', { timeout: 60000 }, () => withPage('boot', {}, async page => {
+test('載入：沒有錯誤訊息，允許瀏覽器縮放（無障礙）', { timeout: 60000 }, () => withPage('boot', {}, async page => {
   const r = await page.eval(() => ({ error: document.getElementById('error').textContent, viewport: document.querySelector('meta[name=viewport]').content, state: __game.state }));
   assert.equal(r.error, '');
-  assert.match(r.viewport, /user-scalable=no/);
-  assert.match(r.viewport, /maximum-scale=1/);
+  assert.doesNotMatch(r.viewport, /user-scalable=no/);
+  assert.doesNotMatch(r.viewport, /maximum-scale/);
   assert.equal(r.state, 'free');
 }));
 

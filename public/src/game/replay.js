@@ -15,7 +15,7 @@ export class PointReplay{
   el('replayAgain').onclick=()=>{this.quiz=false;el('quizChoices').hidden=true;el('replayCoach').hidden=true;this.cursor=this.last[0].t;this.i=0;this.paused=false;this.snap=true;this.hold=0;el('replayPause').textContent='暫停'};
   el('replayExit').onclick=()=>this.stop();
   el('replayMore').onclick=()=>{const c=el('replayControls'),open=!c.classList.contains('expanded');c.classList.toggle('expanded',open);el('replayMore').setAttribute('aria-expanded',open);el('replayMore').textContent=open?'收合':'更多'};
-  el('replaySeek').oninput=()=>{if(this.quiz){this.renderFrame(0);return}this.cursor=T.MathUtils.lerp(this.last[0].t,this.last.at(-1).t,Number(el('replaySeek').value)/1000);this.paused=true;el('replayPause').textContent='播放';this.i=0;this.snap=true;this.renderFrame(0)}}
+  el('replaySeek').oninput=()=>{if(this.quiz){this.renderFrame(0);return}this.hold=0;this.cursor=T.MathUtils.lerp(this.last[0].t,this.last.at(-1).t,Number(el('replaySeek').value)/1000);this.paused=true;el('replayPause').textContent='播放';this.i=0;this.snap=true;this.renderFrame(0)}}
  clear(){this.stop();this.frames=[];this.last=[];this.events=[];this.lastEvents=[];this.flights=[];this.lastFlights=[];this.landing=null;this.lastLanding=null;el('watch').disabled=true}
  begin(){this.frames=[];this.events=[];this.flights=[];this.landing=null;this.critical=null;this.retryPoint=null;this.tacticalResult=null;this.clock=0;this.next=0;el('watch').disabled=true}
  nodes(p){return p.recordedBones}
@@ -38,7 +38,7 @@ export class PointReplay{
   // 擊球特寫：從擊球者斜後上方往網子方向略為俯拍，背景是球場而不是觀眾席；看的是擊球點，不追著已飛走的球。
   case 'close':{const p=event?.pos||ball,s=event?.side??(Math.sign(p.z)||1),look=v(p.x*.85,Math.min(p.y,1.7)*.6+.35,p.z-s*.9);
    return {pos:v(p.x+(p.x>0?-2.3:2.3),2.6+extra,T.MathUtils.clamp(p.z+s*(3.6+extra*2),-8.6,8.6)),look,fov:48}}
-  case 'landing':{const p=landing?.pos||ball;return {pos:p.clone().add(v(p.x>0?-1.7:1.7,.62,(p.z>0?1:-1)*1.5)),look:p.clone().setY(.08),fov:36}}
+  case 'landing':{const p=landing?.pos||ball;return {pos:p.clone().add(v(p.x>0?-2.3:2.3,1.15,(p.z>0?1:-1)*2.0)),look:p.clone().setY(.05),fov:36}}
   case 'top':{if(!(this.analysis||this.quiz||this.parallel))return {pos:v(.01,19+extra*5,1),look:v(),fov:42};
    // 正上方俯視我方半場（z −1.6～7.0：含網子與對方前場、x ±3.3）。依控制列以上可用的畫面比例 f 算高度，再把半場推到畫面上方。
    const fov=42,tan=Math.tan(T.MathUtils.degToRad(fov/2)),f=this.freeFrac||1,zMin=this.parallelWide?-7:-1.6,zMax=7,half=3.3;

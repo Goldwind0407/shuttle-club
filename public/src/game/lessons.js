@@ -84,11 +84,12 @@ export class TacticsLesson{
   el('completion').textContent='已完成 '+this.completed.size+' / '+this.items.length+' 課 · 待練習 '+(this.items.length-this.completed.size)+' 課';
   const picker=el('lessonPick');picker.replaceChildren(...this.items.map((item,i)=>new Option((this.completed.has(i)?'✓ 已完成 ':'○ 待練習 ')+(i+1)+' · '+item.title,String(i))));picker.value=String(this.index);
   document.querySelectorAll('[data-library]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.library===this.course));
-  el('lessonList').replaceChildren(...this.items.map((item,i)=>{
+  const list=el('lessonList'),scroll=list.scrollTop,focused=[...list.children].indexOf(document.activeElement);
+  list.replaceChildren(...this.items.map((item,i)=>{
    const b=document.createElement('button');b.textContent=(this.completed.has(i)?'✓ 已完成 ':'○ 待練習 ')+(i+1)+'　'+item.title;
    b.onclick=()=>{picker.value=String(i);picker.onchange();if(document.body.classList.contains('landscape-menu'))el('padMenu').click()};
    return b;
-  }));el('lessonList').scrollTop=0;
+  }));list.scrollTop=scroll;if(focused>=0)list.children[focused]?.focus({preventScroll:true});
  }
  reset(){this.phase='idle';this.message='';const progress=this.progress();this.completed=new Set(progress.done);this.attempted=new Set(progress.attempted);this.playing=false;this.g.cam.label();el('view').disabled=false;this.g.player.head.visible=true;this.trail.visible=false;this.index=T.MathUtils.clamp(progress.index||0,0,this.items.length-1);this.correct=progress.first||0;this.passed=false;this.tries=0;el('demo').hidden=true;el('lesson').textContent='開始情境課';el('lessonScore').textContent=this.correct+' / '+this.items.length;el('scenarioTitle').textContent='戰術情境課';el('scenarioText').textContent='先看球路示範，再接真實來球。站位、出拍時機與回球種類都會影響過關。';el('feedback').textContent='';this.catalog();this.controls()}
  arrange(){
@@ -137,7 +138,7 @@ export class TacticsLesson{
   this.playing=false;this.g.cam.label();el('view').disabled=false;this.g.player.head.visible=true;this.trail.visible=false;this.arrange();this.g.keys.clear();el('demo').hidden=false;
   this.phase='ready';
   if(this.passed){this.g.player.reset(this.item.zone[1],this.item.zone[0])}
-  el('lesson').textContent=this.passed?(this.completed.size===this.items.length?'查看課程結果':'下一個情境'):'開始實戰演練';
+  el('lesson').textContent=this.passed?'重新演練這一課':'開始實戰演練';
   this.controls();
  }
  controls(){
@@ -255,6 +256,7 @@ export class TacticsLesson{
  action(){
   if(this.g.state!=='lesson'){this.g.reset();this.g.transition('lesson');this.load();return}
   if(this.playing){this.endDemo();return}
+  if(this.passed&&this.phase==='ready'){this.begin();return} // 已完成的課程：示範後可直接重練，不強迫跳下一課
   if(this.passed){
    if(this.completed.size===this.items.length){this.g.transition('graduated');el('demo').hidden=true;el('scenarioTitle').textContent='情境課完成';el('scenarioText').textContent='本課程的所有演練皆已完成。可以切換另一門課，或在比賽中關閉站位輔助試試。';el('lesson').textContent='重新練習';el('feedback').textContent='';this.g.court.goal.visible=false;return}
    do{this.index=(this.index+1)%this.items.length}while(this.completed.has(this.index));this.load();return;

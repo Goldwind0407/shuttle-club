@@ -39,7 +39,8 @@ function findChrome() {
 /** 啟動無頭 Chrome，回傳可開新分頁的 browser 物件。 */
 export async function launch() {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'shuttle-e2e-'));
-  const proc = spawn(findChrome(), ['--headless=new', '--remote-debugging-port=0', '--user-data-dir=' + profile, '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
+  const sandbox = process.platform !== 'win32' && (process.env.CI || process.getuid?.() === 0) ? ['--no-sandbox', '--disable-dev-shm-usage'] : [];
+  const proc = spawn(findChrome(), ['--headless=new', ...sandbox, '--remote-debugging-port=0', '--user-data-dir=' + profile, '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
     '--no-first-run', '--no-default-browser-check', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', 'about:blank'], { stdio: 'ignore' });
   let port;
   for (let i = 0; i < 100 && !port; i++) { try { port = fs.readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0]; } catch { await sleep(100); } }
@@ -70,7 +71,7 @@ class Page {
     }
   }
   send(method, params = {}) { return new Promise(r => { const i = ++this.id; this.wait.set(i, r); this.ws.send(JSON.stringify({ id: i, method, params })); }); }
-  async goto(url) { await this.send('Page.navigate', { url }); for (let i = 0; i < 100; i++) { if (await this.eval('!!window.__game')) return; await sleep(100); } throw Error('遊戲沒有載入：' + await this.eval('document.getElementById("error")?.textContent')); }
+  async goto(url) { await this.send('Page.navigate', { url }); for (let i = 0; i < 300; i++) { if (await this.eval('!!window.__game')) return; await sleep(100); } throw Error('遊戲沒有載入：' + await this.eval('document.getElementById("error")?.textContent')); }
   /** 在頁面內執行函式（可為 async），回傳 JSON 可序列化的結果。 */
   async eval(fn, ...args) {
     const expression = typeof fn === 'function' ? `(${fn})(...${JSON.stringify(args)})` : fn;

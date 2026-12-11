@@ -21,7 +21,7 @@ export class Onboarding{
  setPulse(sel){if(this.pulse)this.pulse.classList.remove('onboard-pulse');this.pulse=sel?document.querySelector(sel):null;if(this.pulse)this.pulse.classList.add('onboard-pulse')}
  tick(){
   if(this.step<0)return;const g=this.g,m=g.match,p=g.player;
-  if(g.state!=='rally'){this.hide();if(g.state!=='finished')this.step=-1;return}
+  if(g.state!=='rally'){this.hide();if(g.state==='finished'){this.step=-1;storage.write('onboarded11',true)}else this.step=-1;return}
   if(el('coachCard').hidden)this.enter();
   const hits=m.stats?.hits||0;
   const done=this.step===0?p.root.position.distanceTo(this.from)>.8:this.step===1?!m.ready:this.step===2?hits>this.hits:!!p.dive||hits>=this.hits+3;
