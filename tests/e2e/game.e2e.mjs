@@ -327,7 +327,7 @@ test('時機回饋：太早按顯示「太早」，球到再按顯示準／早�
     while (performance.now() - t0 < 20000 && titles.length < 2) await sleep(20);
     delete g.update;
     const box = document.getElementById('heightGuide'); box.checked = false; box.dispatchEvent(new Event('change'));
-    await sleep(150);
+    for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame); // 等畫面真的重畫，不用固定秒數：慢機器一格可能超過 0.15 秒
     return { phase: L.phase, titles, stemOn, stemOff: !m.ball.stem.visible || !m.ball.model.visible };
   }, openLesson.toString());
   assert.equal(r.phase !== undefined, true);
