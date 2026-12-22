@@ -89,12 +89,34 @@ function netTouch(pts, cord, fault) {
   return {
     tau: (cord ? i : Math.max(0, i - 2)) * Phys.STEP,
     cord,
+    side: cord ? way : -way, // 碰網後球在網子的哪一側
     rest: back.multiplyScalar(Math.cos(lift)).setY(Math.sin(lift)),
   };
 }
 /** 單位向量 a 沿最短弧轉向 b，t = 0～1；結果寫回 a。 */
 function swingTo(a, b, t) {
   return a.applyQuaternion(_arc.setFromUnitVectors(a, b).slerp(_still, 1 - t));
+}
+/**
+ * 裙口比球頭寬，球貼著網面時羽毛會伸到對面。把羽毛轉到裙口剛好碰到網面為止；高過網帶時不必轉。
+ * 裙口在球心後方 length、半徑 radius；與網面的夾角至少要 lean - asin(離網距離 / 球心到裙口邊緣)。
+ * since：碰網後幾秒。擦網時先讓網帶把羽毛頂過去，之後才介入。
+ */
+function clearNet(at, skirt, net, since, scale) {
+  const smooth = T.MathUtils.smoothstep,
+    gap = at.z * net.side - 0.008,
+    length = 0.075 * scale,
+    radius = 0.032 * scale,
+    reach = Math.hypot(length, radius);
+  if (gap >= reach || (net.cord && since <= 0.1)) return;
+  const lean = Math.atan2(radius, length) - Math.asin(Math.max(0, gap) / reach),
+    now = Math.asin(T.MathUtils.clamp(skirt.z * net.side, -1, 1));
+  if (now >= lean) return;
+  const low = Phys.netTop(at.x) - (at.y + length * skirt.y - radius),
+    angle = now + (lean - now) * smooth(low, -0.06, 0) * (net.cord ? smooth(since, 0.1, 0.2) : 1);
+  skirt.z = 0;
+  if (skirt.lengthSq() < 1e-6) skirt.set(0, 1, 0);
+  skirt.setLength(Math.cos(angle)).setZ(Math.sin(angle) * net.side);
 }
 export class Shuttlecock {
   constructor(scene) {
@@ -313,6 +335,7 @@ export class Shuttlecock {
     if (tau < rec.duration || !rec.bounce?.length) {
       const skirt = this.skirtAt(rec, tau);
       if (!skirt) return;
+      if (rec.turn.net) clearNet(m.position, skirt, rec.turn.net, tau - rec.turn.net.tau, m.scale.x);
       m.quaternion.setFromUnitVectors(_up, skirt);
       (this.landQ ??= new T.Quaternion()).copy(m.quaternion);
     } else {
@@ -320,6 +343,9 @@ export class Shuttlecock {
       const h = _vel.subVectors(pts.at(-1), pts.at(-2) || pts.at(-1)).setY(0);
       if (h.lengthSq() < 1e-9) h.set(0, 0, 1);
       h.normalize();
+      // 落在網邊時羽毛倒向場內，不會躺進網子裡。
+      const net = rec.turn.net;
+      if (net && pts.at(-1).z * net.side < 0.09 * m.scale.x) h.z = -net.side * Math.abs(h.z);
       _lying.setFromUnitVectors(_up, _axis.set(-h.x, 0.25, -h.z).normalize());
       m.quaternion.copy(this.landQ || _lying).slerp(_lying, T.MathUtils.smoothstep(tau - rec.duration, 0, 0.3));
     }

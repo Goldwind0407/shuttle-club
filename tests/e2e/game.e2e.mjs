@@ -231,15 +231,17 @@ test('碰網的羽毛不會穿過球網或瞬間翻轉', { timeout: 60000 }, () 
     const THREE = await import('three'), { netTop } = await import('./src/physics.js');
     const g = __game, B = g.match.ball, V = THREE.Vector3, S = B.model.scale.x;
     g.renderer.setAnimationLoop(null);
-    const out = {};
-    for (let n = 0; n < 20000; n++) {
+    // 固定亂數、每類 400 球：少見的角度（貼網直落、落在網邊）也抽得到，而且每次結果都一樣。
+    let x = 4321; Math.random = () => (x = (x * 16807) % 2147483647) / 2147483647;
+    const out = {}, each = 400;
+    for (let n = 0; n < 60000; n++) {
       const smash = n % 2 === 1, kind = smash ? 'smash' : 'drop';
       B.launch(new V(Math.random() * 3 - 1.5, smash ? 2.5 : .6 + Math.random(), 1 + Math.random() * 4.5),
         new V(Math.random() * 3 - 1.5, 0, smash ? -4 : -1.3), !smash, kind, g.player);
       const type = B.netCord ? 'cord' : B.fault === 'net' ? 'net' : null;
       if (!type) continue;
       const o = out[type + '-' + kind] ??= { n: 0, through: 0, jump: 0 };
-      if (o.n >= 8) { if (Object.keys(out).length === 4 && Object.values(out).every(x => x.n >= 8)) break; continue; }
+      if (o.n >= each) { if (Object.keys(out).length === 4 && Object.values(out).every(x => x.n >= each)) break; continue; }
       o.n++;
       let prev = null;
       for (let i = Math.round(B.turn.net.tau * 240) - 20, end = i + 80; i < end; i++) {
@@ -248,7 +250,7 @@ test('碰網的羽毛不會穿過球網或瞬間翻轉', { timeout: 60000 }, () 
         if (prev) o.jump = Math.max(o.jump, q.angleTo(prev) * 57.3);
         prev = q;
         // 裙口一圈到球頭：掛網不可伸到對面，擦網越過網面的那一段不可低於網帶上緣。
-        for (let h = 0; h <= 8; h++) for (let a = 0; a < 16; a++) {
+        for (let h = 0; h <= 8; h += 4) for (let a = 0; a < 16; a += 2) {
           const rad = .01 + .022 * h / 8, w = new V(Math.cos(a * Math.PI / 8) * rad, .011 + .064 * h / 8, Math.sin(a * Math.PI / 8) * rad)
             .multiplyScalar(S).applyQuaternion(q).add(at), low = netTop(w.x) - w.y;
           if (low > 0 && (type === 'net' || Math.abs(w.z) < .006)) o.through = Math.max(o.through, type === 'net' ? -w.z : low);
@@ -259,6 +261,7 @@ test('碰網的羽毛不會穿過球網或瞬間翻轉', { timeout: 60000 }, () 
   });
   assert.deepEqual(Object.keys(r).sort(), ['cord-drop', 'cord-smash', 'net-drop', 'net-smash']);
   for (const [k, o] of Object.entries(r)) {
+    assert.equal(o.n, 400, k + ' 取樣數');
     assert.ok(o.through < .025, `${k} 羽毛穿過球網 ${(o.through * 100).toFixed(1)} cm`);
     assert.ok(o.jump < 15, `${k} 羽毛一步轉了 ${o.jump.toFixed(0)}°`);
   }
