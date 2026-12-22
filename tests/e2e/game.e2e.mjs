@@ -996,14 +996,53 @@ test('啟動失敗：依原因說明（沒有 WebGL、瀏覽器太舊、檔案�
   await bootFailure('boot-network', 'network', { intercept: (p, res) => p === '/src/rules.js' && (res.destroy(), true) });
 });
 
+test('球員外形：換性別與髮型、省電用簡化模型、半身像會更新，骨架與拍面位置不變', { timeout: 60000 }, () => withPage('figure', {}, async page => {
+  const r = await page.eval(async () => {
+    const g = __game, p = g.player, q = document.getElementById('quality'), out = { sizes: {}, shots: new Set(), styles: [] };
+    await g.motionReady;
+    // 模型下載完成前就打開編輯器：先畫簡易球員，換上新外形時半身像要跟著重畫
+    document.getElementById('avatarEditor').open = true;
+    const bust = () => document.getElementById('avatarPortrait').toDataURL(), figure = p.figure;
+    p.figure = null; p.refreshPortrait(); const simple = bust();
+    p.wear(figure); out.refreshed = bust() !== simple;
+    const face = () => { p.root.updateWorldMatrix(true, true); return p.racket.localToWorld(p.root.position.clone().set(0, 0.54, 0)).toArray(); };
+    const size = () => ['body', 'head', 'hair', 'racket'].reduce((n, k) => n + p.figure[k].geometry.index.count / 3, 0);
+    const set = (id, v) => { const e = document.getElementById(id); e.value = v; e.dispatchEvent(new Event('change')); e.dispatchEvent(new Event('input')); };
+    for (const quality of ['high', 'eco']) { set('quality', quality); g.updateCourtVisuals(performance.now()); out.sizes[quality] = size(); }
+    set('quality', 'high'); g.updateCourtVisuals(performance.now());
+    const before = face();
+    for (const gender of ['male', 'female']) for (const style of [...document.getElementById('avatarStyle').options].map(o => o.value)) {
+      set('avatarGender', gender); set('avatarStyle', style);
+      out.styles.push(p.figure.hair.geometry.uuid + p.figure.body.geometry.uuid);
+      out.shots.add(bust());
+    }
+    const old = []; for (const o of p.baseParts) if (o.visible && o.layers.test(p.figure.body.layers)) old.push(o.name || o.type);
+    return { ...out, shots: out.shots.size, styles: new Set(out.styles).size, moved: Math.hypot(...face().map((v, i) => v - before[i])), old,
+      numbers: p.figure.number.geometry.attributes.position.count };
+  });
+  assert.ok(r.sizes.eco < r.sizes.high * 0.4, '省電要用簡化模型：' + JSON.stringify(r.sizes));
+  assert.ok(r.refreshed, '換上新外形後半身像要重畫'); assert.equal(r.styles, 12); assert.equal(r.shots, 12, '半身像要跟著換'); assert.deepEqual(r.old, [], '舊的簡易球員要藏起來');
+  assert.ok(r.moved < 1e-6, '換外形不可移動拍面'); assert.ok(r.numbers > 0);
+}));
+
 test('球員模型下載失敗：遊戲照常啟動，並提示使用簡易動作', { timeout: 60000 }, async () => {
-  const own = await serve(path.resolve(here, '../../public'), new Map(), (p, res) => p.endsWith('player.glb') && (res.writeHead(404).end(), true));
-  try {
-    await withPage('no-model', {}, async page => {
-      const r = await page.eval(async () => ({ ok: await __game.motionReady, toast: await new Promise(r => setTimeout(() => r(document.getElementById('toast').textContent), 50)), error: document.getElementById('error').textContent }));
-      assert.equal(r.ok, false); assert.match(r.toast, /簡易動作/); assert.equal(r.error, '');
-    }, own.url);
-  } finally { own.close(); }
+  // 動作檔（player.glb）或外形檔（figure.glb）少任一個，都要換回簡易球員
+  await Promise.all(['player.glb', 'figure.glb'].map(async file => {
+    const own = await serve(path.resolve(here, '../../public'), new Map(), (p, res) => p.endsWith(file) && (res.writeHead(404).end(), true));
+    try {
+      await withPage('no-model-' + file, {}, async page => {
+        const r = await page.eval(async () => {
+          const ok = await __game.motionReady, p = __game.player;
+          await new Promise(r => setTimeout(r, 50));
+          p.setAppearance({ gender: 'female', style: 'pony', skin: '#8d5535', hair: '#282127' });
+          let shown = 0; p.root.traverseVisible(o => { if (o.isMesh) shown++; });
+          return { ok, toast: document.getElementById('toast').textContent, error: document.getElementById('error').textContent, figure: !!p.figure, shown };
+        });
+        assert.equal(r.ok, false, file); assert.match(r.toast, /簡易動作/); assert.equal(r.error, '');
+        assert.equal(r.figure, false); assert.ok(r.shown > 3, '簡易球員要看得到：' + JSON.stringify(r));
+      }, own.url);
+    } finally { own.close(); }
+  }));
 });
 
 test('慢網路：3 秒沒回應改用快取開啟；有新版時不混用新舊模組；離線也能開', { timeout: 120000 }, async () => {

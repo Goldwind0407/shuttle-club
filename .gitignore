@@ -5,3 +5,7 @@ tests/e2e/output/
 mocap-src/*
 !mocap-src/tools/
 !mocap-src/README.md
+
+# 球員模型的中間檔（model-src/build.py 產生）
+model-src/out/
+model-src/__pycache__/

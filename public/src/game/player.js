@@ -4,6 +4,7 @@ import * as T from 'three';
 import { Inertia, depthAt, leanToward, nudge, rotateBy, rotationBetween, solveArm } from './armik.js';
 import { bar, clamp, el, mat, mesh, storage, v } from './core.js';
 import { lettering } from './court.js';
+import { Figure, loadFigure } from './figure.js';
 import { Footwork } from './footwork.js';
 
 export const strokes = {
@@ -155,25 +156,27 @@ export function setupAvatar(player) {
       light.position.set(-2, 3, -3);
       scene.add(light);
       camera = new T.OrthographicCamera(-0.3, 0.3, 0.35, -0.35, 0.1, 5);
-      camera.position.set(0.64, 1.77, -1.6);
-      camera.lookAt(0, 1.52, 0);
+      camera.position.set(0.64, 1.82, -1.6);
+      camera.lookAt(0, 1.565, 0);
       bust = new T.Group();
       scene.add(bust);
     }
     bust.clear();
-    for (const part of player.upperBody.children) {
-      if (part.isMesh || part === player.head) {
-        const copy = portraitPart(part);
-        copy.visible = true;
-        if (part === player.head) copy.rotation.set(0, 0, 0);
-        bust.add(copy);
-      } else if (player.arms.includes(part)) {
-        const shoulder = new T.Group();
-        shoulder.position.copy(part.position);
-        for (const segment of part.children) if (segment.isMesh) shoulder.add(portraitPart(segment));
-        bust.add(shoulder);
+    if (player.figure) bust.add(player.figure.bust());
+    else
+      for (const part of player.upperBody.children) {
+        if (part.isMesh || part === player.head) {
+          const copy = portraitPart(part);
+          copy.visible = true;
+          if (part === player.head) copy.rotation.set(0, 0, 0);
+          bust.add(copy);
+        } else if (player.arms.includes(part)) {
+          const shoulder = new T.Group();
+          shoulder.position.copy(part.position);
+          for (const segment of part.children) if (segment.isMesh) shoulder.add(portraitPart(segment));
+          bust.add(shoulder);
+        }
       }
-    }
     renderer.render(scene, camera);
   }
   function apply(save) {
@@ -194,6 +197,7 @@ export function setupAvatar(player) {
     input.addEventListener('change', () => apply(true));
   }
   editor.addEventListener('toggle', portrait);
+  player.refreshPortrait = portrait; // 模型下載完成前就打開編輯器時，換上新外形後要重畫
   apply(false);
 }
 // Rigid skin weights batch opaque kit pieces while the original joint transforms
@@ -274,8 +278,8 @@ export function batchPlayer(p) {
   const head = [],
     body = [];
   function collect(obj, bone, isHead) {
-    if (obj.isSkinnedMesh || (!obj.visible && obj !== p.head)) return;
-    const replaced = p.motion?.baseParts.has(obj);
+    if (obj.isSkinnedMesh || obj.userData.figure || (!obj.visible && obj !== p.head)) return;
+    const replaced = p.baseParts?.has(obj);
     if (replaced) obj.layers.disable(0);
     if (bones.includes(obj)) bone = obj;
     isHead ||= obj === p.head;
@@ -284,9 +288,16 @@ export function batchPlayer(p) {
     for (const child of obj.children) collect(child, bone, isHead);
   }
   collect(p.pelvisRig, p.pelvisRig, false);
-  p.batches = [playerBatch(body, bones), playerBatch(head, bones)];
-  p.root.add(p.batches[0]);
-  p.head.add(p.batches[1]);
+  p.batches = [];
+  for (const [parts, parent] of [
+    [body, p.root],
+    [head, p.head],
+  ]) {
+    if (!parts.length) continue;
+    const batch = playerBatch(parts, bones);
+    parent.add(batch);
+    p.batches.push(batch);
+  }
 }
 export function portraitPart(part) {
   if (part.isSkinnedMesh) return null;
@@ -310,31 +321,6 @@ export function captureTime(progress, duration, marker, start = 0, strokeDur = n
   // 擊球後：給了揮拍時間就以接近真實的速度播隨揮（1.5 倍），揮拍結束後由 MotionPlayer 的 tail 接著播完並淡出。
   if (strokeDur) return Math.min(duration, hit + (t - CONTACT_AT) * strokeDur * FOLLOW_RATE);
   return hit + ((duration - hit) * (t - CONTACT_AT)) / (1 - CONTACT_AT);
-}
-// The authored GLB keeps editable materials. Combine its rigidly weighted body
-// surfaces once in bind space, then share the geometry across all four clones.
-export function mergeMotionBody(scene, mergeGeometries) {
-  const parts = [];
-  scene.traverse(o => {
-    if (o.isSkinnedMesh && o.material.name !== 'Face') parts.push(o);
-  });
-  const geometries = parts.map(part => {
-    const g = part.geometry.clone(),
-      role = part.material.name;
-    const slot = role === 'Skin' ? 1 : role === 'Team' || role === 'Jersey' ? 2 : 0;
-    g.setAttribute(
-      'kitSlot',
-      new T.Float32BufferAttribute(new Float32Array(g.attributes.position.count).fill(slot), 1),
-    );
-    return g;
-  });
-  const merged = mergeGeometries(geometries);
-  if (!merged) throw Error('Incompatible player mesh attributes');
-  parts[0].geometry = merged;
-  parts[0].material = mat(0xffffff);
-  parts[0].material.name = 'Body';
-  for (const part of parts.slice(1)) part.removeFromParent();
-  for (const g of geometries) g.dispose();
 }
 export const strokeClips = [
   'overhead-clear',
@@ -382,7 +368,6 @@ export class MotionPlayer {
       Chest: player.chest,
       UpperBody: player.upperBody,
       Head: player.head,
-      Shirt: player.shirt,
     };
     this.links = [];
     this.strokeClips = new Map();
@@ -423,7 +408,7 @@ export class MotionPlayer {
         if (name === 'Pelvis' && property === 'quaternion') pelvis.rot = track.createInterpolant();
         if (name === 'Pelvis' && property === 'position') pelvis.pos = track.createInterpolant();
         const node = name === 'RHand' ? player.racket : targets[name];
-        if (node && property === 'quaternion' && name !== 'Pelvis' && name !== 'Shirt') {
+        if (node && property === 'quaternion' && name !== 'Pelvis') {
           tracks.push({ name, node, curve: track.createInterpolant(), leg: /^[LR](Hip|Knee|Foot|Toe)$/.test(name) });
         }
       }
@@ -438,51 +423,12 @@ export class MotionPlayer {
     }
     this.hips = rig.getObjectByName('Pelvis');
     this.chest = rig.getObjectByName('Chest');
-    const surfaces = [];
-    rig.traverse(o => {
-      if (o.isSkinnedMesh) surfaces.push(o);
-    });
-    if (!surfaces.length || this.links.some(l => !l.source) || !this.hips || !this.chest)
-      throw Error('Incomplete player rig');
-    this.baseParts = new Set();
-    const mark = o => {
-      if (o === player.skirt || o === player.racket) return;
-      if (o === player.head) {
-        this.baseParts.add(player.face);
-        return;
-      }
-      if (o.isMesh && o.material.isMeshStandardMaterial && !o.material.map) this.baseParts.add(o);
-      for (const c of o.children) if (!c.isSkinnedMesh) mark(c);
-    };
-    mark(player.pelvisRig);
-    this.skin = player.skinMaterial.clone();
-    this.skin.vertexColors = true;
-    const body = mat(0xffffff);
-    body.vertexColors = true;
-    const teamTone = new T.Color(player.teamColor);
-    body.onBeforeCompile = shader => {
-      shader.uniforms.skinTone = { value: this.skin.color };
-      shader.uniforms.teamTone = { value: teamTone };
-      shader.vertexShader =
-        'attribute float kitSlot;\nuniform vec3 skinTone, teamTone;\n' +
-        shader.vertexShader.replace(
-          '#include <color_vertex>',
-          '#include <color_vertex>\nvColor.rgb *= kitSlot > 1.5 ? teamTone : (kitSlot > 0.5 ? skinTone : vec3(1.0));',
-        );
-    };
-    // 所有材質面共用一份骨矩陣。比賽與回放仍指向同一組實際關節。
-    const skeleton = surfaces[0].skeleton;
-    const bones = skeleton.bones.map(b => targets[b.name]);
-    if (bones.some(b => !b)) throw Error('Unknown skin joint');
-    skeleton.bones = bones;
-    for (const surface of surfaces) {
-      const role = surface.material.name;
-      surface.material = role === 'Face' ? this.skin : body;
-      surface.frustumCulled = false;
-      surface.castShadow = true;
-      surface.bind(skeleton, new T.Matrix4());
-      (role === 'Face' ? player.head : player.root).add(surface);
-    }
+    if (this.links.some(l => !l.source) || !this.hips || !this.chest) throw Error('Incomplete player rig');
+    rig.updateMatrixWorld(true);
+    const rest = {};
+    for (const name of [...Object.keys(targets), 'Shirt'])
+      rest[name] = rig.getObjectByName(name === 'Shirt' ? 'UpperBody' : name).getWorldPosition(v());
+    player.wear(new Figure(player, targets, rest));
     this.turn = new T.Quaternion();
     this.inverseTurn = new T.Quaternion();
     this.rotation = new T.Quaternion();
@@ -867,11 +813,7 @@ export class MotionPlayer {
 }
 export async function loadMotionPlayers(game) {
   try {
-    const [{ GLTFLoader }, { clone }, { mergeGeometries }] = await Promise.all([
-      import('GLTFLoader'),
-      import('SkeletonUtils'),
-      import('../../assets/utils/BufferGeometryUtils.js'),
-    ]);
+    const [{ GLTFLoader }, { clone }] = await Promise.all([import('GLTFLoader'), import('SkeletonUtils')]);
     const loader = new GLTFLoader();
     loader.register(parser => ({
       name: 'OptionalStrokeClips',
@@ -888,12 +830,11 @@ export async function loadMotionPlayers(game) {
         }
       },
     }));
-    const asset = await loader.loadAsync('./assets/models/player.glb');
+    const [asset] = await Promise.all([loader.loadAsync('./assets/models/player.glb'), loadFigure(loader)]);
     const names = ['idle', 'ready', 'run', 'split-step', 'lunge'];
     const clips = names.map(name => asset.animations.find(clip => clip.name === name));
     const run = asset.parser.json.animations.find(clip => clip.name === 'run')?.extras?.metresPerSecond;
     if (clips.some(clip => !clip) || !(run > 0)) throw Error('Incomplete phase-one clips');
-    mergeMotionBody(asset.scene, mergeGeometries);
     const metadata = new Map(asset.parser.json.animations.map(a => [a.name, a.extras]));
     const optional = [];
     for (const clip of asset.animations) {
@@ -990,7 +931,8 @@ export class Player {
     this.haircut = new T.Group();
     this.head.add(this.haircut);
     const number = { [0x248cf4]: '07', [0x20d8bc]: '12', [0xf55747]: '09', [0xf99561]: '18' }[color];
-    const jersey = lettering(this.upperBody, number, 0.26, 0.16);
+    this.number = number;
+    const jersey = (this.numberPlane = lettering(this.upperBody, number, 0.26, 0.16));
     jersey.position.set(0, 1.24, 0.174);
     const collar = mesh(this.upperBody, new T.TorusGeometry(0.105, 0.018, 6, 18), white, 0, 1.43, -0.015);
     collar.rotation.x = Math.PI / 2;
@@ -1154,9 +1096,11 @@ export class Player {
     }
     const stringBed = new T.BufferGeometry();
     stringBed.setAttribute('position', new T.Float32BufferAttribute(strings, 3));
-    this.racket.add(
-      new T.LineSegments(stringBed, new T.LineBasicMaterial({ color: 0xe6ece4, transparent: true, opacity: 0.75 })),
+    this.strings = new T.LineSegments(
+      stringBed,
+      new T.LineBasicMaterial({ color: 0xe6ece4, transparent: true, opacity: 0.75 }),
     );
+    this.racket.add(this.strings);
     this.flash = mesh(
       this.racket,
       new T.RingGeometry(0.07, 0.125, 28),
@@ -1200,9 +1144,26 @@ export class Player {
       this.racket,
     ];
   }
+  /** 換上正式外形：藏起建構時的簡易身體（模型載不到時才會看到它），骨架與動作不變。 */
+  wear(figure) {
+    this.figure = figure;
+    this.baseParts = new Set();
+    const mark = o => {
+      if (o.userData.figure) return;
+      if (o.isMesh && o.material.isMeshStandardMaterial && !o.material.map) this.baseParts.add(o);
+      for (const c of o.children) if (!c.isSkinnedMesh) mark(c);
+    };
+    mark(this.pelvisRig);
+    this.numberPlane.visible = false;
+    this.head.scale.setScalar(1);
+    this.drawRevision = -1;
+    figure.dress(this.look);
+    this.refreshPortrait?.();
+  }
   setAppearance(look) {
+    this.look = look;
     this.kitRevision = (this.kitRevision || 0) + 1;
-    if (this.motion) this.motion.skin.color.set(look.skin);
+    if (this.figure) return this.figure.dress(look);
     this.skinMaterial.color.set(look.skin);
     this.hairMaterial.color.set(look.hair);
     const female = look.gender === 'female';

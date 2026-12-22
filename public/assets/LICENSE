@@ -25,8 +25,12 @@ loaders/GLTFLoader.js, utils/BufferGeometryUtils.js and utils/SkeletonUtils.js
 are distributed under the Three.js MIT license above.
 Source: https://github.com/mrdoob/three.js/tree/r170/examples/jsm
 
+models/figure.glb
+Player bodies, heads, hair, kit and racket were modelled for this project with
+the scripts in model-src/ (run in Blender). No third-party assets are included.
+
 models/player.glb
-The mesh is derived from this project's player geometry. The four captured
+Skeleton and motion clips only. The four captured
 clips are edited and retargeted from the CMU Graphics Lab Motion Capture
 Database, via Bruce Hahn's BVH conversion distributed at
 https://github.com/una-dinosauria/cmu-mocap/tree/master/data .

@@ -1,7 +1,7 @@
 // 網路優先：連線時取得最新部署，離線或網路 3 秒沒回應時用快取。
 // Cloudflare 會把 /index.html 308 轉址到 /，因此首頁以 './' 為快取鍵，且不保存轉址回應。
 const prefix = 'shuttle-club-' + self.registration.scope + '-';
-const version = '13.4.0'; // 要和 index.html 的 <meta name="version"> 相同（單元測試會檢查）
+const version = '14.0.0'; // 要和 index.html 的 <meta name="version"> 相同（單元測試會檢查）
 const cacheName = prefix + version;
 const PATIENCE = 3000; // 網路超過這個時間沒回應，就先用快取
 const scopeUrl = self.registration.scope;
@@ -18,6 +18,7 @@ const core = [
   'assets/utils/SkeletonUtils.js',
   'assets/utils/BufferGeometryUtils.js',
   'assets/models/player.glb',
+  'assets/models/figure.glb',
   'assets/LICENSE',
   'src/physics.js',
   'src/rules.js',
@@ -28,6 +29,7 @@ const core = [
   'src/game/core.js',
   'src/game/court.js',
   'src/game/engine.js',
+  'src/game/figure.js',
   'src/game/footwork.js',
   'src/game/growth.js',
   'src/game/lessons.js',

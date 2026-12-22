@@ -101,6 +101,10 @@ export class SimulatorEngine {
     el('error').textContent = '';
     el('train').disabled = false;
   }
+  /** 目前畫面用的鏡頭：回放、課程或一般比賽。 */
+  viewCamera() {
+    return this.replay.playing ? this.replay.camera : this.lesson.playing ? this.lesson.camera : this.cam.camera;
+  }
   updateCourtVisuals(now) {
     const ball = this.match.ball,
       at = ball.model.position,
@@ -119,6 +123,14 @@ export class SimulatorEngine {
     for (const p of [this.player, this.opponent, this.match.mate, this.match.rival]) {
       batchPlayer(p);
       p.contactShadow.visible = !high;
+      if (p.figure && p.root.visible) {
+        const eye = this.viewCamera(),
+          far = eye.getWorldPosition(_look).distanceTo(p.root.position);
+        p.figure.setDetail(
+          quality,
+          (this.renderer.domElement.height * eye.projectionMatrix.elements[5]) / Math.max(0.5, far),
+        );
+      }
     }
     const replay = this.replay,
       scuff = this.court.scuff;
@@ -253,10 +265,7 @@ export class SimulatorEngine {
         this.trainingHUD();
       }
       this.updateCourtVisuals(t);
-      this.renderer.render(
-        this.scene,
-        this.replay.playing ? this.replay.camera : this.lesson.playing ? this.lesson.camera : this.cam.camera,
-      );
+      this.renderer.render(this.scene, this.viewCamera());
     }
   }
   setupMobile10() {

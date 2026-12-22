@@ -10,6 +10,7 @@
 - **轉播式回放**：每分結束後自動回放，會變速並切換導播鏡頭，有鷹眼落點和擊球特寫。
 - **戰術教室**：有示範和演練，教練會說明每一球「為什麼」這樣打。
 - **能力成長與平行時空復盤**：依比賽表現診斷弱點、安排練習。復盤可以回到關鍵球，試試看換一種打法會怎樣。
+- **自訂球員**：男女體型、六種髮型，膚色和髮色可以自己調。
 - **輔助等級**：入門、實戰、擬真三種。來球會出界時，落點圈會變紅。
 
 ## 操作
@@ -51,16 +52,18 @@ public/              網站本體（部署時只上傳這個資料夾）
     ai.js            電腦的強度、打法、反應、選球、落點
     armik.js         持拍手 IK、防穿模、動作過渡的數學（不依賴 three.js）
     player.js        球員、動作捕捉、IK
+    figure.js        球員外形：髮型、男女體型、球衣圖案、精細／簡化切換
     shuttle.js       擊球與失誤
     replay.js        回放
     lessons.js       戰術教室
     ...
   src/physics.js     羽球飛行物理
   src/rules.js       計分與判界
-  assets/            three.js、球員模型（player.glb）、字型
+  assets/            three.js、球員動作（player.glb）、外形（figure.glb）、字型
 tests/               Node 單元測試
 tests/e2e/           無頭瀏覽器測試
 mocap-src/tools/     動作捕捉流程：影片 → MediaPipe 姿勢 → 遊戲骨架
+model-src/           球員與球拍模型的產生程式（Blender）
 ```
 
 ## 部署
@@ -79,4 +82,5 @@ npm run deploy          # 第一次執行會開瀏覽器登入 Cloudflare
 
 - three.js r170、OrbitControls、GLTFLoader 採 MIT 授權，授權條款見 [public/assets/LICENSE](public/assets/LICENSE)。
 - 比分數字使用 Barlow Semi Condensed 字型，採 SIL OFL 1.1 授權，條款見 [public/assets/fonts/OFL.txt](public/assets/fonts/OFL.txt)。
+- 球員與球拍模型是這個專案自己做的，產生程式在 [model-src/](model-src/)。
 - 球員動作是用 MediaPipe 從公開教學影片擷取的姿勢資料，僅供非商業用途。原始影片不收錄在這個倉庫裡。
