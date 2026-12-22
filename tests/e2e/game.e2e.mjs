@@ -820,3 +820,24 @@ test('慢網路：3 秒沒回應改用快取開啟；有新版時不混用新舊
     assert.equal(await page.eval(() => document.getElementById('error').textContent), '');
   } finally { page.close(); own.close(); }
 });
+
+test('鍵盤移動：方向鍵和 WASD 走同一個方向，可混按，放開就停，不會捲動頁面', { timeout: 60000 }, () => withPage('arrows', { width: 1366, height: 500, mobile: false }, async page => {
+  const key = (type, code) => page.send('Input.dispatchKeyEvent', { type, code, key: code.replace('Key', ''), windowsVirtualKeyCode: { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40 }[code] });
+  await page.eval(() => { __game.renderer.setAnimationLoop(null); });
+  // 自己推進時間：位移只和按鍵有關，不受電腦快慢影響。
+  const move = async (...codes) => {
+    for (const c of codes) await key('rawKeyDown', c);
+    const d = await page.eval(() => { const p = __game.player; p.reset(3.5); for (let i = 0; i < 60; i++) __game.update(1 / 120, 1 / 120, false); return [p.root.position.x, p.root.position.z - 3.5]; });
+    for (const c of codes) await key('keyUp', c);
+    return d;
+  };
+  for (const [arrow, letter, axis, sign] of [['ArrowUp', 'KeyW', 1, -1], ['ArrowDown', 'KeyS', 1, 1], ['ArrowLeft', 'KeyA', 0, -1], ['ArrowRight', 'KeyD', 0, 1]]) {
+    const a = await move(arrow), w = await move(letter), both = await move(arrow, letter);
+    assert.ok(a[axis] * sign > .5, arrow + ' 方向：' + a); assert.ok(Math.abs(a[1 - axis]) < .05);
+    assert.deepEqual(a, w, arrow + ' 與 ' + letter + ' 相同'); assert.deepEqual(both, a, '同時按不會加速');
+  }
+  const mixed = await move('ArrowUp', 'KeyD'); assert.ok(mixed[0] > .3 && mixed[1] < -.3, '混按走斜線：' + mixed);
+  const idle = await move(); assert.ok(Math.hypot(...idle) < .01, '放開後停住：' + idle);
+  assert.equal(await page.eval('scrollY'), 0, '方向鍵不捲動頁面');
+  assert.ok(await page.eval('document.documentElement.scrollHeight > innerHeight'), '這個尺寸的頁面本來可以捲動');
+}));

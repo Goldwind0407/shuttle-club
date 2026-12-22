@@ -1869,10 +1869,11 @@ export class Player {
       return;
     }
     const pos = this.root.position,
+      held = (letter, arrow) => Number(keys.has(letter) || keys.has(arrow)),
       dir = v(
-        Number(keys.has('KeyD')) - Number(keys.has('KeyA')),
+        held('KeyD', 'ArrowRight') - held('KeyA', 'ArrowLeft'),
         0,
-        Number(keys.has('KeyS')) - Number(keys.has('KeyW')),
+        held('KeyS', 'ArrowDown') - held('KeyW', 'ArrowUp'),
       );
     if (analog && !dir.lengthSq()) dir.copy(analog);
     let speed = this.maxSpeed || 4.4;

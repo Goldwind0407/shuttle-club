@@ -1376,7 +1376,7 @@ export class SimulatorEngine {
         /INPUT|SELECT|TEXTAREA|BUTTON/.test(e.target?.tagName || '')
       )
         return;
-      if (['KeyW', 'KeyA', 'KeyS', 'KeyD'].includes(e.code)) {
+      if (/^(Key[WASD]|Arrow(Up|Down|Left|Right))$/.test(e.code)) {
         e.preventDefault();
         this.keys.add(e.code);
       }
