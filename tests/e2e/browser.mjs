@@ -8,11 +8,12 @@ import { spawn } from 'node:child_process';
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml', '.css': 'text/css' };
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-/** 以 public/ 為根目錄的靜態伺服器，隨機埠號。 */
-export function serve(root, files = new Map()) {
+/** 以 public/ 為根目錄的靜態伺服器，隨機埠號。intercept(pathname, res) 回傳 true 表示自行處理（模擬慢網路、壞檔）。 */
+export function serve(root, files = new Map(), intercept = null) {
   root = path.resolve(root);
   const server = http.createServer((req, res) => {
     const pathname = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+    if (intercept?.(pathname, res)) return;
     if (files.has(pathname)) return res.writeHead(200, { 'content-type': 'model/gltf-binary' }).end(files.get(pathname));
     let file = path.join(root, pathname);
     if (!file.startsWith(root)) { res.writeHead(403).end(); return; }
@@ -22,7 +23,7 @@ export function serve(root, files = new Map()) {
       res.writeHead(200, { 'content-type': TYPES[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-store' }).end(data);
     });
   });
-  return new Promise(r => server.listen(0, '127.0.0.1', () => r({ url: `http://127.0.0.1:${server.address().port}/`, close: () => server.close() })));
+  return new Promise(r => server.listen(0, '127.0.0.1', () => r({ url: `http://127.0.0.1:${server.address().port}/`, close: () => { server.close(); server.closeAllConnections(); } })));
 }
 
 function findChrome() {

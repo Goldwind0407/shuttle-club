@@ -1,9 +1,9 @@
 {
   "name": "shuttle-club",
-  "version": "11.0.0",
+  "version": "12.8.0",
   "private": true,
   "type": "module",
-  "description": "羽步球館：單雙打、戰術教學與轉播式回放的 3D 羽球模擬（靜態網站）",
+  "description": "羽步球館：單雙打、戰術教室與轉播式回放的 3D 羽球（靜態網站）",
   "scripts": {
     "test": "node --test \"tests/*.test.mjs\"",
     "e2e": "node --test --test-concurrency=1 tests/e2e/game.e2e.mjs",

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { serve, launch } from './browser.mjs';
+import { serve, launch, sleep } from './browser.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const outDir = path.join(here, 'output');
@@ -747,3 +747,72 @@ test('擊球同步與失誤：揮拍相位到擊球點才出球、拍頭穿過�
   assert.equal(r.outColor, 0xff6a55, '會出界的來球落點圈是紅的'); assert.match(r.outText, /出界/);
   assert.equal(r.inColor, 0xcefa69, '界內來球落點圈維持黃綠色');
 }));
+
+/** 開一個不等遊戲啟動的分頁，等 #error 出現指定類型的說明。 */
+async function bootFailure(name, kind, { intercept, inject } = {}) {
+  const own = await serve(path.resolve(here, '../../public'), new Map(), intercept), page = await browser.page({ width: 844, height: 390 });
+  try {
+    if (inject) await page.send('Page.addScriptToEvaluateOnNewDocument', { source: inject });
+    await page.send('Page.navigate', { url: own.url + '?debug' });
+    let r;
+    for (let i = 0; i < 100; i++) {
+      r = await page.eval(() => { const e = document.getElementById('error'), b = e?.querySelector('button'), q = b?.getBoundingClientRect(); return { kind: e?.dataset.kind, text: e?.textContent, hit: !!b && document.elementFromPoint(q.x + q.width / 2, q.y + q.height / 2) === b }; }).catch(() => null);
+      if (r?.kind === kind) break;
+      await sleep(100);
+    }
+    await page.screenshot(path.join(outDir, name + '.png'));
+    assert.equal(r?.kind, kind, JSON.stringify(r));
+    assert.ok(r.hit, '「重新載入」按得到');
+    return r;
+  } finally { page.close(); own.close(); }
+}
+
+test('啟動失敗：依原因說明（沒有 WebGL、瀏覽器太舊、檔案下載失敗），並可重新載入', { timeout: 90000 }, async () => {
+  const noGL = `{const g=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(t,...a){return /webgl/.test(t)?null:g.call(this,t,...a)}}`;
+  assert.match((await bootFailure('boot-webgl', 'webgl', { inject: noGL })).text, /WebGL/);
+  assert.match((await bootFailure('boot-old', 'old', { inject: `HTMLScriptElement.supports=()=>false;${noGL}` })).text, /iOS 16\.4/);
+  await bootFailure('boot-network', 'network', { intercept: (p, res) => p === '/src/rules.js' && (res.destroy(), true) });
+});
+
+test('球員模型下載失敗：遊戲照常啟動，並提示使用簡易動作', { timeout: 60000 }, async () => {
+  const own = await serve(path.resolve(here, '../../public'), new Map(), (p, res) => p.endsWith('player.glb') && (res.writeHead(404).end(), true));
+  try {
+    await withPage('no-model', {}, async page => {
+      const r = await page.eval(async () => ({ ok: await __game.motionReady, toast: await new Promise(r => setTimeout(() => r(document.getElementById('toast').textContent), 50)), error: document.getElementById('error').textContent }));
+      assert.equal(r.ok, false); assert.match(r.toast, /簡易動作/); assert.equal(r.error, '');
+    }, own.url);
+  } finally { own.close(); }
+});
+
+test('慢網路：3 秒沒回應改用快取開啟；有新版時不混用新舊模組；離線也能開', { timeout: 120000 }, async () => {
+  let intercept = () => false;
+  const own = await serve(path.resolve(here, '../../public'), new Map(), (p, res) => intercept(p, res)), page = await browser.page({ width: 844, height: 390 });
+  const html = fs.readFileSync(path.resolve(here, '../../public/index.html'), 'utf8'), core = fs.readFileSync(path.resolve(here, '../../public/src/game/core.js'), 'utf8');
+  const js = { 'content-type': 'text/javascript', 'cache-control': 'no-store' };
+  const open = async () => { const t = Date.now(); await page.send('Page.navigate', { url: 'about:blank' }); await page.goto(own.url + '?debug'); return Date.now() - t; };
+  try {
+    await page.goto(own.url + '?debug');
+    await page.eval(async () => { await navigator.serviceWorker.ready; if (!navigator.serviceWorker.controller) await new Promise(r => navigator.serviceWorker.addEventListener('controllerchange', r, { once: true })); });
+
+    intercept = () => true; // 連得上但永遠不回應
+    const hung = await open();
+    assert.ok(hung > 2500 && hung < 9000, '首頁沒回應：等約 3 秒就用快取開啟（' + hung + ' ms）');
+
+    intercept = p => p !== '/'; // 首頁有回應，模組全部卡住：只等一次 3 秒，不會每層匯入都等
+    const partial = await open();
+    assert.ok(partial < 9000, '模組沒回應：等一次就改用快取（' + partial + ' ms）');
+
+    intercept = (p, res) => { // 新版首頁＋很慢的新模組：必須等到新模組，不能拿舊的湊
+      if (p === '/') return res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(html.replace(/(name="version" content=")[^"]*/, '$199.0.0')), true;
+      if (p === '/src/game/core.js') return setTimeout(() => res.writeHead(200, js).end(core + '\nwindow.__freshCore=true;'), 4500), true;
+      return false;
+    };
+    await open();
+    assert.equal(await page.eval('window.__freshCore'), true, '新版首頁要搭配新版模組');
+
+    intercept = (p, res) => (res.destroy(), true); // 斷線
+    await open();
+    assert.equal(await page.eval('window.__freshCore'), undefined, '離線時使用上一個完整版本');
+    assert.equal(await page.eval(() => document.getElementById('error').textContent), '');
+  } finally { page.close(); own.close(); }
+});
