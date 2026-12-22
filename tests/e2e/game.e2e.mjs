@@ -1,7 +1,7 @@
 // 瀏覽器端對端測試：npm run e2e
 // 實際開啟遊戲（無頭 Chrome、手機橫向尺寸），模擬玩家操作，檢查比賽、回放、觸控、課程、撲球、飛撲與教學輔助。
 // 失敗時截圖存到 tests/e2e/output/。
-import { test, before, after } from 'node:test';
+import { test as nodeTest, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,6 +10,10 @@ import { serve, launch, sleep } from './browser.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const outDir = path.join(here, 'output');
+// 分組執行：SHARD=1/4 只跑第 1 組（共 4 組）。GitHub Actions 同時跑 4 組；沒設定就全部跑。
+const [shard, shards] = (process.env.SHARD || '1/1').split('/').map(Number);
+let order = 0;
+const test = (...args) => { if (order++ % shards === shard - 1) nodeTest(...args); };
 const strokes = ['overhead-clear', 'overhead-smash', 'overhead-drop', 'lift-fh', 'lift-bh',
   'net-fh', 'net-bh', 'serve-high', 'serve-low'];
 
@@ -42,7 +46,7 @@ function strokeFixture(brokenClip) {
 }
 let server, browser;
 
-before(async () => { server = await serve(path.resolve(here, '../../public')); browser = await launch(); fs.mkdirSync(outDir, { recursive: true }); });
+before(async () => { server = await serve(path.resolve(here, '../../public')); try { browser = await launch(); } catch (e) { server.close(); throw e; } fs.mkdirSync(outDir, { recursive: true }); });
 after(() => { browser?.close(); server?.close(); });
 
 /** 開一個乾淨的分頁（清掉上一個測試存下的設定），跑完自動關閉；失敗時截圖。 */

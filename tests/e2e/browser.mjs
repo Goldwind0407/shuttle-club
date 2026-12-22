@@ -40,11 +40,13 @@ function findChrome() {
 /** 啟動無頭 Chrome，回傳可開新分頁的 browser 物件。 */
 export async function launch() {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'shuttle-e2e-'));
-  const proc = spawn(findChrome(), ['--headless=new', '--remote-debugging-port=0', '--user-data-dir=' + profile, '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
+  // GitHub 的 Linux 機器上沙箱與共享記憶體受限；那裡只開自己的測試頁，關掉沙箱沒有風險。
+  const ci = process.env.CI && process.platform === 'linux' ? ['--no-sandbox', '--disable-dev-shm-usage'] : [];
+  const proc = spawn(findChrome(), ['--headless=new', ...ci, '--remote-debugging-port=0', '--user-data-dir=' + profile, '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
     '--no-first-run', '--no-default-browser-check', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', 'about:blank'], { stdio: 'ignore' });
   let port;
-  for (let i = 0; i < 100 && !port; i++) { try { port = fs.readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0]; } catch { await sleep(100); } }
-  if (!port) throw Error('Chrome 沒有啟動 DevTools。');
+  for (let i = 0; i < 600 && !port && proc.exitCode === null; i++) { try { port = fs.readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0]; } catch { await sleep(100); } }
+  if (!port) { proc.kill(); throw Error('Chrome 沒有啟動 DevTools（結束代碼 ' + proc.exitCode + '）。'); }
   const base = `http://127.0.0.1:${port}`;
   return {
     async page(opts) { const t = await (await fetch(base + '/json/new?about:blank', { method: 'PUT' })).json(); const p = new Page(t, base); await p.open(opts); return p; },
