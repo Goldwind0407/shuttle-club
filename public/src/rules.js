@@ -1,6 +1,12 @@
 // 計分與判界：純函式，可在 Node 測試。
 
-export const COURT = { halfWidth: 3.05, singlesHalfWidth: 2.59, halfLength: 6.7, shortService: 1.98, doublesLongService: 5.94 };
+export const COURT = {
+  halfWidth: 3.05,
+  singlesHalfWidth: 2.59,
+  halfLength: 6.7,
+  shortService: 1.98,
+  doublesLongService: 5.94,
+};
 
 /**
  * 判斷落點界內／界外。壓線算界內（線寬包含在場地內）。
@@ -8,9 +14,13 @@ export const COURT = { halfWidth: 3.05, singlesHalfWidth: 2.59, halfLength: 6.7,
  * receiverSign：接球方半場的 z 符號（+1 表示 z > 0 的半場）。
  */
 export function lineCall({ x, z }, { single = false, serve = false, serverX = 0, receiverSign = 1 } = {}) {
-  const hw = single ? COURT.singlesHalfWidth : COURT.halfWidth, depth = z * receiverSign;
+  const hw = single ? COURT.singlesHalfWidth : COURT.halfWidth,
+    depth = z * receiverSign;
   if (depth <= 0) return { in: false, margin: depth, reason: 'side' };
-  const checks = [[hw - Math.abs(x), 'sideline'], [COURT.halfLength - depth, 'baseline']];
+  const checks = [
+    [hw - Math.abs(x), 'sideline'],
+    [COURT.halfLength - depth, 'baseline'],
+  ];
   if (serve) {
     checks.push([depth - COURT.shortService, 'short']);
     if (!single) checks.push([COURT.doublesLongService - depth, 'long']);
@@ -29,7 +39,8 @@ export function lineCall({ x, z }, { single = false, serve = false, serverX = 0,
 export function gameWinner(score, target = 21) {
   const cap = target === 21 ? 30 : target === 15 ? 21 : target;
   for (const s of [0, 1]) {
-    const a = score[s], b = score[1 - s];
+    const a = score[s],
+      b = score[1 - s];
     if (a >= cap || (a >= target && (target === 5 || a - b >= 2))) return s;
   }
   return null;
