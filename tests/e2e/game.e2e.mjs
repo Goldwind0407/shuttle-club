@@ -247,9 +247,9 @@ const openLesson = async (course, index) => {
   document.querySelector('[data-tab=lessonPanel]').click();
   document.getElementById('course').value = course; g.reset(); g.transition('lesson'); L.index = index; L.load();
   const t0 = performance.now();
-  while (L.playing && performance.now() - t0 < 20000) await sleep(100);
+  while (L.playing && performance.now() - t0 < 50000) await sleep(100);
   L.action();
-  while (!['feed', 'passed', 'failed'].includes(L.phase) && performance.now() - t0 < 30000) { if (L.phase === 'serve') L.serveBall(L.item.serve); await sleep(40); }
+  while (!['feed', 'passed', 'failed'].includes(L.phase) && performance.now() - t0 < 60000) { if (L.phase === 'serve') L.serveBall(L.item.serve); await sleep(40); }
   return L.phase;
 };
 
@@ -309,18 +309,22 @@ test('時機回饋：太早按顯示「太早」，球到再按顯示準／早�
     document.getElementById('footworkOnly').checked = false;
     const titles = [];
     new MutationObserver(() => titles.push(document.querySelector('#timingChip strong').textContent)).observe(document.getElementById('timingChip'), { subtree: true, childList: true, characterData: true });
+    // 兩次按鍵都掛在遊戲更新上，畫面慢也不會錯過時機：
+    // 一送球就按（球還在遠處，應提示「太早」）；球進入可擊範圍後第 4 個物理步（約 0.03 秒）再按。
+    const update = g.update; let started = false, inside = 0, stemOn = false;
+    g.update = function (...args) {
+      update.apply(this, args);
+      if (L.phase !== 'feed' || L.playing) return;
+      const kind = L.required === 'kill' ? 'smash' : L.required;
+      if (!started) { started = true; g.player.target = new g.player.root.position.constructor(L.item.zone[0], 0, L.item.zone[1]); L.input(kind); }
+      else if (m.canPlay('clear', g.player) && ++inside === 4) L.input(kind);
+      stemOn ||= m.ball.stem.visible;
+    };
     const phase = await eval('(' + open + ')')('double', 0);
-    if (phase !== 'feed') return { phase };
-    const kind = L.required === 'kill' ? 'smash' : L.required;
-    g.player.target = new g.player.root.position.constructor(L.item.zone[0], 0, L.item.zone[1]);
-    const stemOn = m.ball.stem.visible;
-    L.input(kind);                                   // 球還在遠處就按：應該揮空並在球到時提示「太早」
-    let t0 = performance.now();
-    while (L.phase === 'feed' && !m.canPlay('clear', g.player) && performance.now() - t0 < 10000) await sleep(5);
-    await sleep(30);
-    if (L.phase === 'feed') L.input(kind);           // 球進入可擊範圍再按
-    t0 = performance.now();
-    while (performance.now() - t0 < 1500 && titles.length < 2) await sleep(20);
+    if (!started) return { phase };
+    const t0 = performance.now();
+    while (performance.now() - t0 < 20000 && titles.length < 2) await sleep(20);
+    delete g.update;
     const box = document.getElementById('heightGuide'); box.checked = false; box.dispatchEvent(new Event('change'));
     await sleep(150);
     return { phase: L.phase, titles, stemOn, stemOff: !m.ball.stem.visible || !m.ball.model.visible };
@@ -566,11 +570,29 @@ test('使用者體驗：第一次比賽的操作引導、比賽速度、每分�
     $('match').click(); await sleep(300);
     // 引導：第一次比賽出現第 1 步；移動後進到第 2 步
     const onboard = { first: !$('coachCard').hidden && $('coachTitle').textContent };
-    g.player.target = g.player.root.position.clone().add(new g.player.root.position.constructor(1.2, 0, 0)); await sleep(900);
+    g.player.target = g.player.root.position.clone().add(new g.player.root.position.constructor(1.2, 0, 0));
+    for (let i = 0; i < 100 && $('coachTitle').textContent === onboard.first; i++) await sleep(50);
     onboard.second = $('coachTitle').textContent;
     $('coachSkip').click(); onboard.skipped = $('coachCard').hidden && /略過/.test($('toast').textContent);
     // 比賽速度：0.5× 時球的飛行進度約為 1× 的一半
-    const rate = async sp => { $('gameSpeed').value = sp; $('gameSpeed').dispatchEvent(new Event('change')); if (m.ready) m.input(false); await sleep(250); const b = m.ball, t0 = b.t * b.duration, c0 = performance.now(); await sleep(500); return (b.t * b.duration - t0) / ((performance.now() - c0) / 1000); };
+    // 自己餵畫面時間（每幀 1/60 秒、共 0.3 秒），量同一球飛行中的進度，不受電腦快慢影響。
+    const rate = async sp => {
+      $('gameSpeed').value = sp; $('gameSpeed').dispatchEvent(new Event('change'));
+      const b = m.ball;
+      for (let tries = 0; tries < 200; tries++) {
+        if (m.ready && !m.serveIn) m.input(false);
+        if (g.replay.playing) $('replayExit').click();
+        g.renderer.setAnimationLoop(null);
+        const hits = m.hits, t0 = b.t * b.duration, flying = !m.ready && !m.over && b.t * b.duration > .05;
+        let clock = g.last; g.accumulator = 0;
+        if (flying) for (let i = 0; i < 18; i++) g.frame(clock += 1000 / 60);
+        const ok = flying && m.hits === hits && !m.over && b.t < 1, value = (b.t * b.duration - t0) / .3;
+        g.last = performance.now(); g.renderer.setAnimationLoop(t => g.frame(t));
+        if (ok) return value;
+        await sleep(50);
+      }
+      return null;
+    };
     const speed = { normal: await rate('1'), half: await rate('0.5') }; $('gameSpeed').value = '1'; $('gameSpeed').dispatchEvent(new Event('change'));
     // 每分提示與結算卡：測試玩家不回球，打到比賽結束
     const infos = []; const t0 = performance.now();
@@ -588,7 +610,7 @@ test('使用者體驗：第一次比賽的操作引導、比賽速度、每分�
   assert.equal(r.onboard.first, '① 移動');
   assert.equal(r.onboard.second, '② 發球', '移動後進到第 2 步');
   assert.ok(r.onboard.skipped, '略過教學會收起並提示可在選單重看');
-  assert.ok(Math.abs(r.speed.half / r.speed.normal - .5) < .12, '0.5× 時球速約為一半：' + JSON.stringify(r.speed));
+  assert.ok(r.speed.normal > .5 && Math.abs(r.speed.half / r.speed.normal - .5) < .05, '0.5× 時球速約為一半：' + JSON.stringify(r.speed));
   assert.ok(r.infos.every(t => !/點發球繼續/.test(t)), '不再出現與自動發球矛盾的「點發球繼續」');
   assert.ok(r.card.shown && /獲勝/.test(r.card.title) && /\d+ : \d+/.test(r.card.score) && r.card.rows >= 4, '比賽結束顯示結算卡：' + JSON.stringify(r.card));
   assert.equal(r.card.replayAuto, false, '比賽結束不再強制自動回放');
