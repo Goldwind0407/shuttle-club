@@ -4,12 +4,9 @@ import * as Rules from '../rules.js';
 import * as Director from '../replay-director.js';
 import { clamp, contactSound, el, points, v } from './core.js';
 import { single } from './lessons.js';
+import { AI_LEVELS, chooseShot, reaction, shotTarget, wantsJumpSmash } from './ai.js';
 import { CONTACT_AT, Player, SWING_LEAD } from './player.js';
-// 電腦前揮：擊球前 0.13 秒開始揮（比玩家的 0.08 秒長，揮拍看得更完整）。
-const AI_LEAD = 0.13;
 import {
-  AI_LEVELS,
-  AI_STYLES,
   pickStyle,
   aiLevel,
   coach,
@@ -22,6 +19,11 @@ import {
 } from './prefs.js';
 import { Shuttlecock } from './shuttle.js';
 import { TacticsCoach, coveragePlan, explainPoint, interception, recoveryPlan } from './tactics.js';
+
+// 電腦前揮：擊球前 0.13 秒開始揮（比玩家的 0.08 秒長，揮拍看得更完整）。
+const AI_LEAD = 0.13;
+// 強度與打法只影響紅隊；藍隊（玩家預設落點、搭檔）一律用「困難」。
+const levelOf = player => (player.side < 0 ? aiLevel() : AI_LEVELS.hard);
 
 export class BadmintonMatch {
   constructor(engine) {
@@ -162,45 +164,17 @@ export class BadmintonMatch {
       other = 1 - side,
       team = this.teams[other],
       sign = other ? -1 : 1;
-    let depthSave = 0;
-    const S = hitter.side < 0 ? aiLevel().style : null;
-    const depth =
-      sign *
-      (serve
-        ? kind === 'lowServe'
-          ? 2.24
-          : this.single
-            ? 6.18
-            : 5.58
-        : kind === 'smash'
-          ? 3.6 + Math.random() * 1.65
-          : kind === 'kill'
-            ? 2.6 + Math.random() * 1.2
-            : short
-              ? S?.netTight
-                ? 0.95 + Math.random() * 0.4
-                : 1.1 + Math.random() * 0.65
-              : Math.min(6.3, 5.45 + Math.random() * 0.76 + (S?.deep || 0)));
-    const L = hitter.side < 0 ? aiLevel() : AI_LEVELS.hard,
-      width = Math.min(
-        this.single ? 2.3 : 2.75,
-        L.width[0] + Math.random() * (this.single ? L.width[1] * 0.7 : L.width[1]),
-      );
-    const corners = [v(-width, 0, depth), v(width, 0, depth)];
-    // 根據對手此刻的位置選擇較空的一側，讓調動對手有實際效果。
-    const space = pos => Math.min(...team.map(p => p.root.position.distanceTo(pos)));
-    const open = space(corners[0]) > space(corners[1]) ? 0 : 1;
-    if (kind === 'save') {
-      const b = this.ball.model.position,
-        near = Math.abs(b.z) < 2.2 && b.y < 1.2;
-      depthSave = sign * (near ? 1.3 + Math.random() * 0.6 : 3.8 + Math.random() * 1.4);
-    }
-    let dest =
-      kind === 'save'
-        ? v((Math.random() * 2 - 1) * 1.2, 0, depthSave)
-        : serve
-          ? v(-Math.sign(hitter.root.position.x || 1) * 1.6, 0, depth)
-          : corners[Math.random() < L.open ? open : 1 - open];
+    const target = shotTarget(levelOf(hitter), {
+      kind,
+      short,
+      serve,
+      sign,
+      single: this.single,
+      from: this.ball.model.position,
+      serveX: -Math.sign(hitter.root.position.x || 1) * 1.6,
+      space: (x, z) => Math.min(...team.map(p => p.root.position.distanceTo(v(x, 0, z)))),
+    });
+    let dest = v(target.x, 0, target.z);
     const human = hitter === this.game.player,
       prefs = human && !serve ? trainingPrefs() : null;
     if (prefs) {
@@ -941,7 +915,6 @@ export class BadmintonMatch {
     // 比賽結束改顯示結算卡（可從卡片看最後一分），不再自動播放。
     if (!done && (mode === 'all' || (mode === 'highlight' && highlight))) r.play(true);
   }
-  // AI 依擊球點高度與對手站位選球：網前能撲就撲、高點優先下壓、對手退後就吊網前、對手壓前就打深。
   // 跳殺：預計在頭頂高處（≥2.15 m）擊球、已到位（離擊球點 0.9 m 內）且沒有在快跑時，擊球前 0.12–0.32 秒起跳（離地 0.42 m），
   // 在接近最高點時擊球。玩家一定起跳（按什麼球都在空中擊球）；電腦先決定這球要不要殺，要殺才跳（殺球比例不變）。
   jumpCheck() {
@@ -959,37 +932,21 @@ export class BadmintonMatch {
     // 電腦的決定只對這一拍有效（hits 對得上才算），換人接或下一拍就重新決定。
     if (R !== this.game.player) {
       if (!R.plan || R.plan.hits !== this.hits) {
-        const L = R.side < 0 ? aiLevel() : AI_LEVELS.hard,
-          S = L.style || AI_STYLES.balanced;
-        R.plan = {
-          hits: this.hits,
-          kind: Math.abs(ex.point.z) > 1.65 && ex.point.y > S.smashY && Math.random() < L.smash ? 'smash' : 'none',
-        };
+        R.plan = { hits: this.hits, kind: wantsJumpSmash(levelOf(R), ex.point) ? 'smash' : 'none' };
       }
       if (R.plan.kind !== 'smash') return;
     }
     R.startJump(0.42);
   }
-  /** 反應：電腦每一球的反應時間不同（指數分佈，殺球、吊球較難讀），偶爾判斷錯方向先往反方向起動 0.18–0.3 秒。搭檔（藍隊）固定 0.08 秒。 */
+  /** 接球方的反應時間與判斷（見 ai.js 的 reaction）；藍隊固定 0.08 秒、不會判斷錯。 */
   read(team, kind, serve, landing) {
-    const ai = team[0].side < 0,
-      L = aiLevel();
+    const side = team[0].side;
     this.misread = null;
-    if (!ai) {
-      this.delay = 0.08;
-      return;
-    }
-    const hard = kind === 'smash' || kind === 'kill' ? 1.3 : kind === 'drop' ? 1.5 : 1;
-    this.delay = L.delay + (serve ? 0 : -Math.log(1 - Math.random()) * L.read * hard);
-    if (!serve && Math.random() < L.misread * (kind === 'drop' || kind === 'smash' ? 1.5 : 1)) {
-      // 猜錯：以為是深球卻是短球（或相反），左右也猜反。
-      const side = team[0].side,
-        deep = Math.abs(landing.z) > 3.4;
-      this.misread = {
-        left: this.delay + 0.18 + Math.random() * 0.12,
-        guess: v(clamp(-landing.x * 0.7, -2.4, 2.4), 0, side * (deep ? 2.0 : 4.7)),
-      };
-    }
+    this.delay = 0.08;
+    if (side > 0) return;
+    const { delay, misread } = reaction(aiLevel(), { kind, serve, landing, side });
+    this.delay = delay;
+    if (misread) this.misread = { left: misread.left, guess: v(misread.x, 0, misread.z) };
   }
   /** 電腦在 ahead 秒後的位置擊球會選什麼球種（把球暫時移到那個位置再判斷）。 */
   aiChoose(ai, ahead) {
@@ -1007,18 +964,14 @@ export class BadmintonMatch {
     return kind;
   }
   aiShot(ai, allowSmash = true) {
-    const y = this.ball.model.position.y,
-      r = Math.random(),
-      rivals = this.teams[1 - this.receiving],
-      depth = rivals.reduce((a, p) => a + Math.abs(p.root.position.z), 0) / rivals.length;
     if (ai.diving()) return 'save';
-    const L = ai.side < 0 ? aiLevel() : AI_LEVELS.hard;
-    if (this.canPlay('kill', ai) && r < L.kill) return 'kill';
-    const S = L.style || AI_STYLES.balanced;
-    if (allowSmash && this.canPlay('smash', ai) && y > S.smashY && r < L.smash) return 'smash';
-    if (y > S.dropY && depth > S.dropAt && r < L.drop) return 'drop';
-    if (depth < 3) return 'clear';
-    return y > S.dropY && r < S.lift ? 'drop' : 'clear';
+    const rivals = this.teams[1 - this.receiving];
+    return chooseShot(levelOf(ai), {
+      allowSmash,
+      y: this.ball.model.position.y,
+      depth: rivals.reduce((sum, p) => sum + Math.abs(p.root.position.z), 0) / rivals.length,
+      canKill: this.canPlay('kill', ai),
+      canSmash: this.canPlay('smash', ai),
+    });
   }
 }
-// 轉播式回放：球員骨架以 60 Hz 打包取樣；羽球不取樣，直接重播 240 Hz 物理路徑（含翻轉與落地彈跳），慢動作也精確。

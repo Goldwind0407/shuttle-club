@@ -46,7 +46,8 @@ npm run e2e         # 瀏覽器端對端測試（需要本機有 Chrome 或 Edge
 public/              網站本體（部署時只上傳這個資料夾）
   index.html         頁面與介面
   src/game/          遊戲程式（原生 ES 模組）
-    match.js         比賽流程、電腦 AI
+    match.js         比賽流程
+    ai.js            電腦的強度、打法、反應、選球、落點
     player.js        球員、動作捕捉、IK
     shuttle.js       擊球與失誤
     replay.js        回放

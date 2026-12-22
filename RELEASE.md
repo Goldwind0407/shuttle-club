@@ -8,7 +8,7 @@ public/            ← 部署到 Cloudflare 的全部內容（只上傳這個資
   src/game/        遊戲程式（原生 ES 模組，不需建置）：
                    core 共用工具、court 球館、player 球員與動作捕捉、camera 攝影機、
                    shuttle 羽球、prefs 設定與輔助、tactics 戰術計算與教練說明、
-                   match 比賽、replay 回放、lessons 戰術教室、onboarding 操作引導、growth 能力成長、parallel 平行時空復盤、
+                   match 比賽、ai 電腦的反應與選球（純計算，可單獨測試）、replay 回放、lessons 戰術教室、onboarding 操作引導、growth 能力成長、parallel 平行時空復盤、
                    footwork 程序化步伐（側移、後退）、
                    engine 主迴圈與介面、main 啟動
   src/physics.js   羽球飛行物理（240 Hz、二次阻力、碰網／擦網、落地彈跳、翻轉）
@@ -24,7 +24,7 @@ wrangler.jsonc     Cloudflare Workers 靜態資源設定
 ## 本機執行
 
 ```
-npm test            # 25 項單元測試（約 1 秒）
+npm test            # 36 項單元測試（約 1 秒）
 npm run e2e         # 27 項瀏覽器測試（約 4 分鐘；需要本機有 Chrome 或 Edge）
 npm run serve       # http://localhost:8000/（或 python -m http.server 8000 -d public）
 ```
@@ -377,8 +377,18 @@ npm run deploy:pages           # 或 Cloudflare Pages
 
 每次發行要同時改版本號：`package.json`、`index.html`（meta version 與頁首）、`sw.js`，並在本檔新增一節。單元測試會檢查是否一致，也會檢查快取清單有沒有漏掉模組。
 
+## V12.9 程式整理、電腦判斷的單元測試
+
+遊戲玩法沒有改變。
+
+- **排版**：`public/src` 與 `sw.js` 用 Prettier 統一格式（`npm run format`），不再把多個敘述擠在同一行。排版前後的語法樹相同。這個 commit 列在 `.git-blame-ignore-revs`，`git blame` 會略過。
+- **電腦判斷**：強度與打法參數、反應時間、選球、跳殺、落點移到 `src/game/ai.js`，不碰畫面和 3D 物件。用固定亂數種子比對拆分前後 5 場比賽（692 拍），球種、落點、反應時間、站位完全相同。
+- **單元測試**：新增 11 項（`tests/ai.test.mjs`），全部 36 項約 2 秒跑完。
+- 測得的失誤率（伸展 0.15 m、移動 1 m/s，四種球平均）：困難的掛網比標準少，但瞄得更靠邊線，出界較多，兩者總失誤率相近（約 5%）。
+- **自動測試**：瀏覽器測試分 4 組同時跑（`SHARD=1/4`），GitHub 上約 1.5 分鐘。
+
 ## 驗證
-- 25 項 Node 單元測試與 27 項瀏覽器測試通過。「正式 GLB」測試涵蓋九種揮拍：在三種出拍時間下，擊球影格誤差 < 1/60 秒、拍面中心離球 < 12 cm、不會瞬間跳動、回放可還原。
+- 36 項 Node 單元測試與 27 項瀏覽器測試通過。「正式 GLB」測試涵蓋九種揮拍：在三種出拍時間下，擊球影格誤差 < 1/60 秒、拍面中心離球 < 12 cm、不會瞬間跳動、回放可還原。
 - 無頭 Chrome（SwiftShader）：比賽自動對打數分無例外；確認死球停頓、落地彈跳、判界文字、掛網、自動回放、弓箭步、IK 混入。回放落點鷹眼與擊球特寫截圖正常。6 個教學情境（單雙打）示範與演練皆通過。844×390 橫屏無水平捲動，主要按鍵 ≥ 44 px。
 - Cloudflare 轉址模擬：離線開啟測試如上。
 
