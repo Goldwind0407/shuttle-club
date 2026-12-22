@@ -3,6 +3,7 @@
 
 // 對手強度：只影響對手（紅隊），搭檔維持「困難」等級以免拖累玩家。
 // read＝每球額外反應時間的平均（秒，指數分佈，殺球與吊球較難讀）；misread＝判斷錯方向、先往反方向起動的機率。
+// strain＝伸展、低點、跑動中擊球時失誤放大多少（1＝標準，見 physics.js 的 shotQuality）。
 export const AI_LEVELS = {
   easy: {
     speed: 2.9,
@@ -15,6 +16,7 @@ export const AI_LEVELS = {
     open: 0.55,
     width: [1.4, 0.6],
     assist: -0.9,
+    strain: 1.35,
   },
   normal: {
     speed: 3.2,
@@ -27,6 +29,7 @@ export const AI_LEVELS = {
     open: 0.7,
     width: [1.65, 0.75],
     assist: -0.3,
+    strain: 1,
   },
   hard: {
     speed: 3.4,
@@ -39,8 +42,11 @@ export const AI_LEVELS = {
     open: 0.8,
     width: [1.85, 0.85],
     assist: 0.1,
+    strain: 0.7,
   },
 };
+// 同一個設定對玩家的容錯：輕鬆時狼狽的球比較救得回來，困難時要更早到位。站穩擊球不受影響。
+export const PLAYER_STRAIN = { easy: 0.7, normal: 1, hard: 1.2 };
 // 對手打法：與強度分開，只影響對手（紅隊）。數值是在強度上的調整：機率為倍率、速度與延遲為加減、
 // open＝打向空檔的機率、width＝落點加寬、deep＝高遠球加深、netTight＝網前球貼網、dropY＝可放網／吊球的最低擊球點、
 // lift＝其他情況改打吊球的機率、dropAt＝對手平均站多後面（離網公尺）就吊網前、smashY＝可殺球的最低擊球點、recover＝回位往網前（正）或往後（負）幾公尺。

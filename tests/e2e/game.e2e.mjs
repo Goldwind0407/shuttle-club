@@ -264,6 +264,42 @@ test('碰網的羽毛不會穿過球網或瞬間翻轉', { timeout: 60000 }, () 
   }
 }));
 
+test('拍面朝向：擊球時拍面大致正對出球方向；球路不受幀率影響', { timeout: 60000 }, () => withPage('racket-face', {}, async page => {
+  const r = await page.eval(async () => {
+    const THREE = await import('three'), g = __game, m = g.match, me = g.player, B = m.ball, V = THREE.Vector3, $ = id => document.getElementById(id);
+    await g.motionReady; g.renderer.setAnimationLoop(null);
+    let s = 4321; Math.random = () => (s = (s * 16807) % 2147483647) / 2147483647;
+    $('autoReplay').value = 'off'; $('format').value = 'single'; $('format').dispatchEvent(new Event('change'));
+    const face = {}, hit = m.hit.bind(m);
+    m.hit = (h, short, serve = false, kind = short ? 'drop' : 'clear') => {
+      hit(h, short, serve, kind);
+      if (h.dive) return;
+      const n = new V(0, 0, 1).applyQuaternion(h.racket.getWorldQuaternion(new THREE.Quaternion())), out = B.points[1].clone().sub(B.points[0]).normalize();
+      (face[serve ? 'serve' : m.lastKind] ??= []).push(Math.acos(Math.min(1, Math.abs(n.dot(out)))) * 57.3);
+    };
+    g.reset(); g.transition('rally'); m.start();
+    for (let i = 0; i < 120 * 90 && g.state === 'rally'; i++) {
+      if (m.ready && m.server === 0 && !m.serveIn) m.input(false);
+      if (!m.ready && m.routeGoal) me.target = m.routeGoal.clone();
+      if (!m.ready && !m.over && m.receiving === 0 && m.receiver === me && !m.pending && m.canPlay('clear')) m.input(m.canPlay('smash') ? 'smash' : i % 3 === 0);
+      g.update(1 / 120, 1 / 120, false);
+    }
+    const mid = a => a.sort((x, y) => x - y)[a.length >> 1], out = { n: face.smash.length, smash: mid(face.smash), all: mid(Object.values(face).flat()) };
+    // 同一球用不同幀率（含忽快忽慢）播到同一時刻，位置和羽毛朝向都要相同。
+    const run = step => {
+      s = 99; B.launch(new V(.3, .9, 3), new V(-1, 0, -5.6), false, 'clear', null);
+      for (let t = 0, k = 0; t < .9 - 1e-9; k++) { const dt = Math.min(step(k), .9 - t); B.update(dt); t += dt; }
+      return [B.model.position.clone(), B.model.quaternion.clone()];
+    };
+    const [p0, q0] = run(() => 1 / 120);
+    out.drift = Math.max(...[() => 1 / 24, () => 1 / 30, () => 1 / 60, () => 1 / 144, k => [.004, .05, .011, .09][k % 4]].map(f => { const [p, q] = run(f); return Math.max(p.distanceTo(p0), q.angleTo(q0)); }));
+    return out;
+  });
+  assert.ok(r.n >= 5, '殺球次數 ' + r.n);
+  assert.ok(r.smash < 25, '殺球拍面偏差中位數 ' + r.smash.toFixed(0) + '°'); assert.ok(r.all < 35, '全部球種 ' + r.all.toFixed(0) + '°');
+  assert.ok(r.drift < 1e-4, '不同幀率的差異 ' + r.drift);
+}));
+
 test('回放鏡頭：近拍不顯示高度線，落點圈顏色正確，不被球員擋住', { timeout: 60000 }, () => withPage('replay-camera', {}, async page => {
   const r = await page.eval(async () => {
     const THREE = await import('three'), { LANDING_COLOR } = await import('./src/game/replay.js');

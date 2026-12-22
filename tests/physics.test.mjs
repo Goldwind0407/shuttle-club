@@ -124,3 +124,46 @@ test('失誤率：一般擊球掛網不過多，出界也會發生', () => {
   assert.ok(clear.out > .005 && clear.out < .08, '高遠球出界 ' + clear.out); assert.ok(smash.out > .005, '殺球出界 ' + smash.out);
   assert.ok(NET_CLEAR.smash > .1, '殺球保留過網餘裕');
 });
+
+// 精度與品質模型
+import { DRAG_LENGTH, G, TURN_SPEED, shotQuality, tumbleAngle } from '../public/src/physics.js';
+/** 參考解：四階 Runge–Kutta、1/7680 秒，回傳落地時的水平距離。 */
+function exactRange(y, h, v) {
+  const d = 1 / 7680, f = (h, v) => { const r = Math.hypot(h, v) / DRAG_LENGTH; return [-r * h, -G - r * v]; };
+  for (let x = 0; ;) {
+    const a = f(h, v), b = f(h + a[0] * d / 2, v + a[1] * d / 2), c = f(h + b[0] * d / 2, v + b[1] * d / 2), e = f(h + c[0] * d, v + c[1] * d);
+    const nh = h + d * (a[0] + 2 * b[0] + 2 * c[0] + e[0]) / 6, nv = v + d * (a[1] + 2 * b[1] + 2 * c[1] + e[1]) / 6;
+    const nx = x + d * (h + nh) / 2, ny = y + d * (v + nv) / 2;
+    if (ny <= 0) return x + (nx - x) * y / (y - ny);
+    [x, y, h, v] = [nx, ny, nh, nv];
+  }
+}
+test('空氣阻力精度：240 Hz 的落點和精確解差不到 2 cm，450 km/h 的殺球也一樣', () => {
+  for (const [name, y, u, w] of [['殺球', 2.7, 124, -12], ['高遠球', 2.4, 24, 20], ['吊球', 2.3, 12, 2], ['放網', 1, 4, 5.5], ['高遠發球', 1.1, 18, 22]]) {
+    const r = simulate({ start: [0, y, 60], dir: [0, -1], u, w, seconds: 9, record: true }), off = 60 - r.path.at(-1)[2] - exactRange(y, u, w);
+    assert.ok(Math.abs(off) < .02, `${name} 差 ${(off * 100).toFixed(1)} cm`);
+  }
+});
+test('反求出拍：和實際飛行用同一套積分，落點誤差 < 5 cm', () => {
+  for (const [kind, y, z, to] of [['clear', 2.4, 5.6, -6], ['smash', 2.6, 5, -4.2], ['drop', 2.3, 5, -1.3], ['kill', 1.9, .8, -3.2], ['save', .4, 4, -4.5], ['drop', .5, 1.5, -1.2]]) {
+    const start = [.6, y, z], aim = [-1.2, 0, to], r = solveLaunch(start, aim, kind), p = simulate({ start, dir: r.dir, u: r.u, w: r.w, seconds: 8, record: true }).path.at(-1);
+    assert.ok(Math.hypot(p[0] - aim[0], p[2] - aim[2]) < .05, `${kind} 差 ${Math.hypot(p[0] - aim[0], p[2] - aim[2])}`);
+  }
+});
+test('翻轉：看飛行距離，球愈快轉正愈快；TURN_SPEED 時和時間版相同', () => {
+  assert.equal(tumbleAngle(2, TURN_SPEED * .05), turnoverAngle(2, .05));
+  const settle = speed => { let t = 0; for (let k = 0; k < 2; k += .001) if (Math.abs(tumbleAngle(Math.PI, speed * k)) > .3) t = k; return t; };
+  assert.ok(settle(80) < .03, '殺球 ' + settle(80)); assert.ok(settle(5) > .2 && settle(5) < .6, '放網 ' + settle(5));
+});
+test('擊球品質：伸展、低點、跑動各影響不同部分；站穩時容錯設定沒有差別', () => {
+  const at = c => shotQuality({ kind: 'clear', y: 2.3, ...c }), base = at({});
+  assert.deepEqual([base.scale, base.speed, base.loft, base.yaw, base.power], [1, 1, 1, 1, 1]);
+  assert.deepEqual(at({ strain: .7 }), at({ strain: 1.35 }), '站穩、舒服的球不受容錯影響');
+  const reach = at({ stretch: .4 }), low = at({ y: .5 }), side = at({ speed: 3 }), back = at({ speed: 3, along: -3 }), fwd = at({ speed: 3, along: 3 });
+  assert.ok(reach.power < 1 && reach.speed > reach.loft, '伸展主要影響球速');
+  assert.ok(low.loft > low.speed && low.loft > low.yaw, '低點主要影響仰角');
+  assert.ok(side.yaw > back.yaw, '橫向跑動較容易打歪'); assert.ok(back.loft > side.loft, '邊退邊打仰角較不穩');
+  assert.ok(back.push < 0 && back.lift > 0 && fwd.push > 0 && fwd.lift < 0, '退後時球軟而高，前衝時快而平');
+  for (const c of [{ stretch: .4 }, { y: .5 }, { speed: 3 }]) assert.ok(at({ ...c, strain: .7 }).scale < at(c).scale && at(c).scale < at({ ...c, strain: 1.35 }).scale);
+  assert.ok(shotQuality({ kind: 'smash', y: 1.9 }).lift < shotQuality({ kind: 'smash', y: 2.3 }).lift, '擊球點低的殺球更容易掛網');
+});

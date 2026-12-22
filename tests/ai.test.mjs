@@ -1,7 +1,7 @@
 // 電腦球員的判斷：參數、反應、選球、落點，以及各強度的失誤率。固定亂數種子，結果每次相同。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { AI_LEVELS, AI_STYLES, chooseShot, reaction, shotTarget, tuneLevel, wantsJumpSmash } from '../public/src/game/ai.js';
+import { AI_LEVELS, AI_STYLES, PLAYER_STRAIN, chooseShot, reaction, shotTarget, tuneLevel, wantsJumpSmash } from '../public/src/game/ai.js';
 import { aimError, applyShotError, errorScale, lowContact, simulate, solveLaunch } from '../public/src/physics.js';
 import { lineCall } from '../public/src/rules.js';
 
@@ -21,8 +21,10 @@ test('參數：越難跑得越快、反應越短、越少判斷錯、失誤越�
   const [easy, normal, hard] = ['easy', 'normal', 'hard'].map(k => level(k));
   for (const [a, b] of [[easy, normal], [normal, hard]]) {
     for (const k of ['speed', 'kill', 'smash', 'open', 'assist']) assert.ok(a[k] < b[k], k);
-    for (const k of ['delay', 'read', 'misread']) assert.ok(a[k] > b[k], k);
+    for (const k of ['delay', 'read', 'misread', 'strain']) assert.ok(a[k] > b[k], k);
   }
+  assert.ok(PLAYER_STRAIN.easy < PLAYER_STRAIN.normal && PLAYER_STRAIN.normal < PLAYER_STRAIN.hard, '玩家在輕鬆難度容錯較高');
+  assert.equal(PLAYER_STRAIN.normal, 1);
 });
 
 test('參數：每種強度配每種打法，機率都在 0–0.97、反應至少 0.04 秒', () => {
@@ -116,7 +118,7 @@ test('落點：救球離網近時放短、離網遠時打中場；發球依球�
 
 /** 電腦照選球落點擊球，加上瞄準與出手偏差後的掛網率、出界率。 */
 function faults(L, kind, start, { stretch, speed }, n = 350) {
-  const rng = seeded(), scale = errorScale({ stretch, speed, low: lowContact(kind, start[1]), assist: L.assist });
+  const rng = seeded(), scale = errorScale({ stretch, speed, low: lowContact(kind, start[1]), assist: L.assist, strain: L.strain });
   let net = 0, out = 0;
   for (let i = 0; i < n; i++) {
     const p = target(L, { kind, short: kind !== 'clear' }, rng), dx = p.x - start[0], dz = p.z - start[2], d = Math.hypot(dx, dz), e = aimError(kind, scale, rng);

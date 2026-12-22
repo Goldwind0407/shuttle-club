@@ -1,6 +1,6 @@
 // 設定與輔助：球種名稱、難度與輔助、裝置偵測、比賽速度、提示訊息、擊球時機回饋。
 // 由 index.html 拆出；各檔以原生 ES 模組互相匯入，不需建置步驟。
-import { AI_LEVELS, AI_STYLES, tuneLevel } from './ai.js';
+import { AI_LEVELS, AI_STYLES, PLAYER_STRAIN, tuneLevel } from './ai.js';
 import { el, storage, v } from './core.js';
 
 export const shotNames = {
@@ -49,6 +49,7 @@ export function pickStyle() {
 }
 export const aiStyle = () => AI_STYLES[styleKey];
 /** 對手的實際參數＝選單上的強度＋這場的打法。 */
+export const playerStrain = () => PLAYER_STRAIN[el('aiLevel')?.value] ?? 1;
 export const aiLevel = () => tuneLevel(AI_LEVELS[el('aiLevel')?.value], aiStyle());
 // 擊球時機回饋：記下按鍵時間，和球「實際」進入／離開可擊範圍的時間比較，事後告訴玩家早或晚了幾秒。
 // 因為要等球真的到了才知道窗口，揮空的回饋會在球進入範圍（太早）或離開範圍（太晚）時才顯示。

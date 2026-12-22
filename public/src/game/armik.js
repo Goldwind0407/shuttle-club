@@ -112,10 +112,11 @@ const FOREARM = [0, 0.35, 0.7, 1];
  * 肩→肘→腕→拍面中心：拍面中心對準 target，並在關節限制內選代價最小的姿勢。
  * 球拍長度固定，所以手腕落在以球為中心的球面上；用三個參數描述所有解：
  *   d＝肩到腕的距離（決定屈肘角，範圍已含手肘限制）、β＝手腕繞「肩→球」軸的方位、φ＝手肘繞「肩→腕」軸的方位。
- * 代價＝偏離動捕² ＋ 手腕超出限制² ＋ 穿模深度² ＋ 與上一次解的差距²。
+ * 代價＝偏離動捕² ＋ 手腕超出限制² ＋ 穿模深度² ＋ 與上一次解的差距² ＋ 拍面轉不正的程度²。
+ * face：想要的拍面法線（單位向量）。拍面只能繞拍桿轉，所以拍桿要和它垂直，拍面才轉得正。
  * ref、prev：{ u, f, r } 上臂、前臂、拍桿的單位方向；hold 越大越貼近 prev。回傳 { elbow, wrist, u, f, r, cost }。
  */
-export function solveArm({ shoulder, target, ref, prev = null, hold = 1.2, body = {} }) {
+export function solveArm({ shoulder, target, ref, prev = null, hold = 1.2, body = {}, face = null, square = 9 }) {
   const L = ARM.racket,
     a = ARM.upper,
     b = ARM.fore,
@@ -157,6 +158,7 @@ export function solveArm({ shoulder, target, ref, prev = null, hold = 1.2, body 
       1.2 * (1 - dot(f, ref.f)) +
       1.6 * (1 - dot(r, ref.r)) +
       (over ? 0.4 + 60 * over * over : 0);
+    if (face) cost += square * dot(r, face) ** 2;
     if (prev) cost += hold * (3 - dot(u, prev.u) - dot(f, prev.f) - dot(r, prev.r));
     pose.inside = 0;
     if (cost >= stop) return cost;

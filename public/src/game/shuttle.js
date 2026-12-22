@@ -4,13 +4,19 @@ import * as T from 'three';
 import * as Phys from '../physics.js';
 import { clamp, mat, mesh, points, v } from './core.js';
 import { _up } from './player.js';
-import { aiLevel, trainingPrefs } from './prefs.js';
+import { aiLevel, playerStrain, trainingPrefs } from './prefs.js';
 import { reachAt } from './tactics.js';
 
 export const _q = new T.Quaternion(),
   _look = v(),
   _arc = new T.Quaternion(),
   _still = new T.Quaternion();
+// 每一步擺姿態時重複使用，不建立新物件。
+const _skirt = v(),
+  _held = v(),
+  _vel = v(),
+  _axis = v(),
+  _lying = new T.Quaternion();
 // 手動拍面的基準：往正前方這個深度（離網公尺）的標準出球；拍面仰角、方向、力道滑桿是在這個基準上調整。
 // 以前用固定的速度與角度，不管站在哪裡都一樣，預設值下從後場吊球、殺球常常打不過網。
 export const MANUAL_DEPTH = {
@@ -79,8 +85,12 @@ function netTouch(pts, cord, fault) {
   if (i < 1) return null;
   const back = pts[0].clone().sub(pts[1]).setY(0).normalize(),
     lift = T.MathUtils.degToRad(cord ? 28 : 55);
-  // 掛網那一步球會被移到網前，方向已經不準，所以從前一步開始接手。
-  return { tau: (cord ? i : i - 1) * Phys.STEP, cord, rest: back.multiplyScalar(Math.cos(lift)).setY(Math.sin(lift)) };
+  // 掛網那一步球會被移到網前，方向已經不準，所以提早兩步接手。
+  return {
+    tau: (cord ? i : Math.max(0, i - 2)) * Phys.STEP,
+    cord,
+    rest: back.multiplyScalar(Math.cos(lift)).setY(Math.sin(lift)),
+  };
 }
 /** 單位向量 a 沿最短弧轉向 b，t = 0～1；結果寫回 a。 */
 function swingTo(a, b, t) {
@@ -112,26 +122,30 @@ export class Shuttlecock {
   launch(from, to, short, kind, player = null, airTarget = false, prefs = null, incoming = v(), noError = false) {
     const start = from.clone(),
       aim = to.clone();
-    // 失誤倍率：伸展、低點、跑動、飛撲出拍都會放大出球偏差；落點輔助最多減半。跳殺、撲球是自動的預定動作，不算跑動或騰空失衡。
+    // 擊球品質：伸展、低點、跑動、飛撲出拍都會讓出球變差；落點輔助最多減半。跳殺、撲球是自動的預定動作，不算跑動或騰空失衡。
+    const quality = context =>
+      Phys.shotQuality({
+        kind,
+        y: start.y,
+        stretch: Math.hypot(start.x - player.root.position.x, start.z - player.root.position.z) - 0.65,
+        speed: player.pounce > 0 ? 0 : player.vel.length(),
+        airborne: !!player.diving?.(),
+        assist: prefs ? prefs.aim : player.isHuman ? trainingPrefs().aim : player.side < 0 ? aiLevel().assist : 0.3,
+        strain: player.isHuman ? playerStrain() : player.side < 0 ? aiLevel().strain : 1,
+        ...context,
+      });
     this.errorScale = 0;
     const errs = player && !airTarget && !noError;
     if (errs) {
-      const off = start.clone().sub(player.root.position),
-        assist = prefs ? prefs.aim : player.isHuman ? trainingPrefs().aim : player.side < 0 ? aiLevel().assist : 0.3;
-      this.errorScale = Phys.errorScale({
-        stretch: Math.hypot(off.x, off.z) - 0.65,
-        low: Phys.lowContact(kind, start.y),
-        speed: player.pounce > 0 ? 0 : player.vel.length(),
-        airborne: !!player.diving?.(),
-        assist,
-      });
+      this.errorScale = quality().scale;
       // 瞄準偏差（深度、左右）：出界主要來自這裡。
       const a = Phys.aimError(kind, this.errorScale),
-        d = v(aim.x - start.x, 0, aim.z - start.z);
-      if (d.lengthSq() > 1e-6) {
-        d.normalize();
-        aim.x += d.x * a.depth - d.z * a.side;
-        aim.z += d.z * a.depth + d.x * a.side;
+        dx = aim.x - start.x,
+        dz = aim.z - start.z,
+        far = Math.hypot(dx, dz);
+      if (far > 1e-3) {
+        aim.x += (dx * a.depth - dz * a.side) / far;
+        aim.z += (dz * a.depth + dx * a.side) / far;
       }
     }
     const solved = Phys.solveLaunch(start.toArray(), aim.toArray(), kind, airTarget);
@@ -139,18 +153,12 @@ export class Shuttlecock {
       w = solved.w;
     const dir = v(solved.dir[0], 0, solved.dir[1]),
       time = solved.time;
+    let q = null;
     if (player) {
-      const offset = start.clone().sub(player.root.position);
-      const stretch = Math.max(0, Math.hypot(offset.x, offset.z) - 0.65);
-      // 跑動與伸展對出球速度的影響：大力球（高遠、殺球）明顯；吊球、放網是控制球，球員會自己收力，只受一點影響，
-      // 否則邊退邊放網會少掉兩成速度，幾乎每球都掛網。
-      const touch = kind === 'drop';
-      u *= 1 - (touch ? 0.04 : 0.12) * stretch;
-      u += player.vel.dot(dir) * (touch ? 0.08 : 0.35);
-      w += player.vel.z * player.side * 0.12;
-      // 高、低擊球點與伸展程度影響出球，不再強行將偏差拉回目標。
-      if (kind === 'smash') w -= Math.max(0, 2.28 - start.y) * 2.5;
-      if (kind === 'kill') w -= Math.max(0, 1.9 - start.y) * 1.6;
+      // 高、低擊球點、伸展與跑動影響出球，不再強行將偏差拉回目標。
+      q = quality({ along: player.vel.dot(dir) });
+      u = u * q.power + q.push;
+      w += q.lift;
     }
     // 接觸模型：拍面法向衝量，回彈係數近似 0.48；以實際入射速度計算出射。
     if (prefs && !airTarget) {
@@ -183,16 +191,6 @@ export class Shuttlecock {
         incoming: incoming.length(),
         outgoing: outgoing.length(),
       };
-      player.root.updateMatrixWorld(true);
-      const worldQ = player.racket.getWorldQuaternion(new T.Quaternion()),
-        shaft = v(0, 1, 0).applyQuaternion(worldQ),
-        face = v(0, 0, 1).applyQuaternion(worldQ),
-        projected = normal.clone().addScaledVector(shaft, -normal.dot(shaft));
-      if (projected.lengthSq() > 0.001) {
-        projected.normalize();
-        const angle = Math.atan2(shaft.dot(face.clone().cross(projected)), face.dot(projected));
-        player.racket.rotateY(angle);
-      }
     }
     const cap = Phys.SPEED_CAP[kind] || 85;
     const factor = Math.min(1, cap / Math.hypot(u, w));
@@ -200,7 +198,7 @@ export class Shuttlecock {
     w *= factor;
     // 出手偏差（速度、上下、方向）：偏差後由物理決定是否掛網或出界。
     if (errs) {
-      const e = Phys.applyShotError({ u, w, dir: [dir.x, dir.z] }, kind, this.errorScale);
+      const e = Phys.applyShotError({ u, w, dir: [dir.x, dir.z] }, kind, q);
       u = e.u;
       w = e.w;
       dir.set(e.dir[0], 0, e.dir[1]).normalize();
@@ -212,9 +210,13 @@ export class Shuttlecock {
       w,
       seconds: airTarget ? time : 8,
       record: true,
+      point: v,
     });
-    this.points = [start, ...result.path.map(p => v(...p))];
+    this.points = [start, ...result.path];
     if (this.points.length < 2) this.points.push(start.clone());
+    // 每一步累計飛了多遠，翻轉的進度看這個。
+    const arc = new Float32Array(this.points.length);
+    for (let i = 1; i < arc.length; i++) arc[i] = arc[i - 1] + this.points[i].distanceTo(this.points[i - 1]);
     this.fault = result.fault;
     this.netCord = result.cord;
     this.from = start;
@@ -235,7 +237,12 @@ export class Shuttlecock {
       axis = a.clone().cross(b);
     if (axis.lengthSq() < 1e-6) axis.set(-out.z, 0, out.x);
     if (axis.lengthSq() < 1e-6) axis.set(1, 0, 0);
-    this.turn = { theta0: a.angleTo(b), axis: axis.normalize(), net: netTouch(this.points, result.cord, result.fault) };
+    this.turn = {
+      theta0: a.angleTo(b),
+      axis: axis.normalize(),
+      arc,
+      net: netTouch(this.points, result.cord, result.fault),
+    };
     this.model.visible = true;
     this.poseAt(this, 0);
   }
@@ -265,33 +272,39 @@ export class Shuttlecock {
     if (i < 0 || bp.length < 2) return out.copy(bp[0]);
     return out.lerpVectors(bp[i], bp[Math.min(i + 1, bp.length - 1)], Math.min(1, n - i));
   }
-  /** 只看速度與出拍後翻轉的羽毛朝向（球頭在前、羽毛在後）；路徑停住時回傳 null。 */
-  flightSkirt(rec, tau) {
+  /** 只看速度與出拍後翻轉的羽毛朝向（球頭在前、羽毛在後），寫入 out；路徑停住時回傳 null。 */
+  flightSkirt(rec, tau, out) {
     const pts = rec.points,
-      k = Math.min(Math.floor(Math.max(0, Math.min(tau, rec.duration)) / Phys.STEP), pts.length - 2),
-      vel = pts[k + 1].clone().sub(pts[k]);
-    if (vel.lengthSq() < 1e-12) return null;
-    vel.normalize();
-    const skirt = vel.clone().negate(),
-      axis = rec.turn.axis.clone().addScaledVector(vel, -rec.turn.axis.dot(vel));
-    if (axis.lengthSq() > 1e-6)
-      skirt.applyQuaternion(_q.setFromAxisAngle(axis.normalize(), Phys.turnoverAngle(rec.turn.theta0, tau)));
-    return skirt;
+      { theta0, axis, arc } = rec.turn,
+      n = Math.max(0, Math.min(tau, rec.duration)) / Phys.STEP,
+      k = Math.min(Math.floor(n), pts.length - 2);
+    // 前後兩步的方向連續內插，不會每 1/240 秒跳一格，不同幀率看到的朝向才會相同。
+    _vel.subVectors(pts[k + 1], pts[k]);
+    if (k + 2 < pts.length) _vel.lerp(_axis.subVectors(pts[k + 2], pts[k + 1]), n - k);
+    if (_vel.lengthSq() < 1e-12) return null;
+    _vel.normalize();
+    out.copy(_vel).negate();
+    _axis.copy(axis).addScaledVector(_vel, -axis.dot(_vel));
+    if (_axis.lengthSq() > 1e-6) {
+      const metres = arc[k] + (arc[k + 1] - arc[k]) * (n - k);
+      out.applyQuaternion(_q.setFromAxisAngle(_axis.normalize(), Phys.tumbleAngle(theta0, metres)));
+    }
+    return out;
   }
-  /** 羽毛朝向，含碰網前後的過渡。 */
+  /** 羽毛朝向，含碰網前後的過渡。回傳共用的暫存向量，要保留請自行複製。 */
   skirtAt(rec, tau) {
-    const skirt = this.flightSkirt(rec, tau),
+    const skirt = this.flightSkirt(rec, tau, _skirt),
       net = rec.turn.net,
       s = net ? tau - net.tau : -1,
       smooth = T.MathUtils.smoothstep;
     if (!skirt || !net || s < -0.035) return skirt;
     if (net.cord) {
       if (s < 0) return swingTo(skirt, net.rest, smooth(s, -0.035, 0));
-      return swingTo(net.rest.clone(), skirt, smooth(s, 0.12, 0.4));
+      return swingTo(_held.copy(net.rest), skirt, smooth(s, 0.12, 0.4));
     }
     if (s < 0) return skirt;
-    const held = this.flightSkirt(rec, net.tau - Phys.STEP) || net.rest.clone();
-    return swingTo(swingTo(held, net.rest, smooth(s, 0, 0.12)), skirt, smooth(s, 0.25, 0.6));
+    if (!this.flightSkirt(rec, net.tau, _held)) _held.copy(net.rest);
+    return swingTo(swingTo(_held, net.rest, smooth(s, 0, 0.12)), skirt, smooth(s, 0.25, 0.6));
   }
   poseAt(rec, tau) {
     const m = this.model,
@@ -301,24 +314,20 @@ export class Shuttlecock {
       const skirt = this.skirtAt(rec, tau);
       if (!skirt) return;
       m.quaternion.setFromUnitVectors(_up, skirt);
-      this.landQ = m.quaternion.clone();
+      (this.landQ ??= new T.Quaternion()).copy(m.quaternion);
     } else {
       // 落地後倒向一側：球頭與羽毛邊緣同時著地，軸線略微朝上。
-      const bp = rec.bounce,
-        last = pts.at(-1),
-        prev = pts.at(-2) || last,
-        h = last.clone().sub(prev).setY(0);
+      const h = _vel.subVectors(pts.at(-1), pts.at(-2) || pts.at(-1)).setY(0);
       if (h.lengthSq() < 1e-9) h.set(0, 0, 1);
       h.normalize();
-      const lying = new T.Quaternion().setFromUnitVectors(_up, v(-h.x, 0.25, -h.z).normalize()),
-        from = this.landQ || lying;
-      m.quaternion.copy(from).slerp(lying, T.MathUtils.smoothstep(tau - rec.duration, 0, 0.3));
+      _lying.setFromUnitVectors(_up, _axis.set(-h.x, 0.25, -h.z).normalize());
+      m.quaternion.copy(this.landQ || _lying).slerp(_lying, T.MathUtils.smoothstep(tau - rec.duration, 0, 0.3));
     }
   }
-  velocity() {
-    if (!this.points || this.points.length < 2) return v();
+  velocity(out = v()) {
+    if (!this.points || this.points.length < 2) return out.set(0, 0, 0);
     const i = Math.min(this.points.length - 2, Math.floor(this.t * (this.points.length - 1)));
-    return this.points[i + 1].clone().sub(this.points[i]).multiplyScalar(240);
+    return out.subVectors(this.points[i + 1], this.points[i]).multiplyScalar(1 / Phys.STEP);
   }
   update(dt) {
     if (this.t < 1) {
