@@ -308,12 +308,13 @@ test('時機回饋：太早按顯示「太早」，球到再按顯示準／早�
     const level = document.getElementById('assistLevel'); level.value = 'simulation'; level.dispatchEvent(new Event('change'));
     document.getElementById('footworkOnly').checked = false;
     const titles = [];
-    new MutationObserver(() => titles.push(document.querySelector('#timingChip strong').textContent)).observe(document.getElementById('timingChip'), { subtree: true, childList: true, characterData: true });
     // 兩次按鍵都掛在遊戲更新上，畫面慢也不會錯過時機：
     // 一送球就按（球還在遠處，應提示「太早」）；球進入可擊範圍後第 4 個物理步（約 0.03 秒）再按。
     const update = g.update; let started = false, inside = 0, stemOn = false;
     g.update = function (...args) {
       update.apply(this, args);
+      // 每個物理步都記：畫面慢時一幀會補跑多步，兩個提示可能落在同一幀。
+      const title = document.querySelector('#timingChip strong').textContent; if (title && title !== titles.at(-1)) titles.push(title);
       if (L.phase !== 'feed' || L.playing) return;
       const kind = L.required === 'kill' ? 'smash' : L.required;
       if (!started) { started = true; g.player.target = new g.player.root.position.constructor(L.item.zone[0], 0, L.item.zone[1]); L.input(kind); }
