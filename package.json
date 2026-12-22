@@ -9,8 +9,7 @@
     "e2e": "node --test --test-concurrency=1 tests/e2e/game.e2e.mjs",
     "format": "npx --yes prettier@3.10.3 --write \"public/src/**/*.js\" public/sw.js",
     "serve": "python -m http.server 8000 -d public",
-    "dev": "npx --yes wrangler@4 dev",
-    "deploy": "npx --yes wrangler@4 deploy",
-    "deploy:pages": "npx --yes wrangler@4 pages deploy public --project-name shuttle-club"
+    "dev": "npx --yes wrangler@4 pages dev",
+    "deploy": "npx --yes wrangler@4 pages deploy --branch main"
   }
 }

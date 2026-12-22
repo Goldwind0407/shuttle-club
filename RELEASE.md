@@ -18,14 +18,14 @@ public/            ← 部署到 Cloudflare 的全部內容（只上傳這個資
   _headers         Cloudflare 快取與安全標頭
 tests/             Node 單元測試（物理校準、計分、判界、導播）
 tests/e2e/         瀏覽器端對端測試（無頭 Chrome 實際操作遊戲）
-wrangler.jsonc     Cloudflare Workers 靜態資源設定
+wrangler.jsonc     Cloudflare Pages 設定
 ```
 
 ## 本機執行
 
 ```
 npm test            # 41 項單元測試（約 2 秒）
-npm run e2e         # 28 項瀏覽器測試（約 4 分鐘；需要本機有 Chrome 或 Edge）
+npm run e2e         # 30 項瀏覽器測試（約 4 分鐘；需要本機有 Chrome 或 Edge）
 npm run serve       # http://localhost:8000/（或 python -m http.server 8000 -d public）
 ```
 
@@ -34,8 +34,7 @@ npm run serve       # http://localhost:8000/（或 python -m http.server 8000 -d
 ## 部署到 Cloudflare
 
 ```
-npm run deploy                 # Workers 靜態資源（建議）；首次會開瀏覽器登入
-npm run deploy:pages           # 或 Cloudflare Pages
+npm run deploy                 # 部署到 https://shuttle-club.pages.dev；首次會開瀏覽器登入
 ```
 
 - Cloudflare 會把 `/index.html` 308 轉址到 `/`。V10 的 Service Worker 把這個轉址回應存進快取並拿來回應頁面導覽，離線或再次開啟會失敗。V11 改以 `./` 為首頁快取鍵、不保存轉址回應，manifest `start_url` 改為 `./`。已用模擬轉址的本機伺服器驗證：V10 離線無法開啟、V11 離線 `/` 與 `/index.html` 皆可開啟。

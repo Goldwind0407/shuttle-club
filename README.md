@@ -65,7 +65,7 @@ mocap-src/tools/     動作捕捉流程：影片 → MediaPipe 姿勢 → 遊戲
 
 ## 部署
 
-用 Cloudflare Workers 靜態資源部署，設定在 `wrangler.jsonc`。
+網站放在 Cloudflare Pages：https://shuttle-club.pages.dev ，設定在 `wrangler.jsonc`。推上 GitHub 不會自動部署。
 
 ```
 npm run deploy          # 第一次執行會開瀏覽器登入 Cloudflare

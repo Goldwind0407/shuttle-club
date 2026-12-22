@@ -1,10 +1,8 @@
-// Cloudflare Workers 靜態資源部署：只上傳 public/ 資料夾。
+// Cloudflare Pages 專案 shuttle-club（https://shuttle-club.pages.dev）：只上傳 public/ 資料夾。
 // 部署：npm run deploy（首次會開瀏覽器登入 Cloudflare）。
 {
   "$schema": "https://unpkg.com/wrangler@4/config-schema.json",
   "name": "shuttle-club",
   "compatibility_date": "2026-11-01",
-  "assets": {
-    "directory": "./public"
-  }
+  "pages_build_output_dir": "./public"
 }
