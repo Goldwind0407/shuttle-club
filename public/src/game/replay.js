@@ -11,6 +11,8 @@ export const REPLAY_HZ = 60,
   _rb = new T.Quaternion(),
   _pa = v(),
   _pb = v();
+// 落點圈：界內綠、出界紅。不經過色調映射，否則紅色在木地板上會變成淡粉色。
+export const LANDING_COLOR = { in: 0x3dff6e, out: 0xff2020 };
 export class PointReplay {
   constructor(game) {
     this.g = game;
@@ -28,7 +30,8 @@ export class PointReplay {
     this.trail.frustumCulled = false;
     this.trail.visible = false;
     game.scene.add(this.trail);
-    this.landMark = ring(game.scene, 0.17, 0x8dff9f, 0.04);
+    this.landMark = ring(game.scene, 0.18, LANDING_COLOR.in, 0.05);
+    this.landMark.material.toneMapped = false;
     this.landMark.visible = false;
     this.clear();
     el('replayPause').onclick = () => {
@@ -261,6 +264,41 @@ export class PointReplay {
     }
     this.renderFrame(dt);
   }
+  /**
+   * 從候選機位挑一個不會被球員擋住、也不會貼著球員的；一樣好就用排在前面的。
+   * 每個擊球／落點只決定一次，鏡頭才不會中途跳邊。hitter：目標旁的人是擊球者，本來就該入鏡，不算擋住。
+   */
+  clearSpot(item, target, from, to, spots, hitter) {
+    if (item?.camSpot != null) return spots[item.camSpot];
+    const frames = this.last.filter((f, i) => i % 6 === 0 && f.t >= from && f.t <= to),
+      crowding = eye => {
+        const dx = target.x - eye.x,
+          dz = target.z - eye.z,
+          len2 = dx * dx + dz * dz || 1;
+        let bad = 0;
+        for (const f of frames)
+          for (const { pos } of f.players) {
+            if (hitter && Math.hypot(pos.x - target.x, pos.z - target.z) < 0.9) continue;
+            const u = clamp(((pos.x - eye.x) * dx + (pos.z - eye.z) * dz) / len2, 0, 1),
+              gap = Math.hypot(pos.x - eye.x - dx * u, pos.z - eye.z - dz * u),
+              over = eye.y + (target.y - eye.y) * u > 1.9; // 視線從頭上方通過
+            // 站在目標後面（u = 1）的人不會擋住。
+            if ((u < 1 && gap < 0.4 && !over) || Math.hypot(pos.x - eye.x, pos.z - eye.z) < 1.3) bad++;
+          }
+        return bad;
+      };
+    let best = 0,
+      least = crowding(spots[0]);
+    // 看台裡、裁判椅旁、或和目標隔著球網的備選機位不考慮。
+    for (let k = 1; k < spots.length && least > 0; k++) {
+      const { x, z } = spots[k];
+      if (Math.abs(x) > 5.6 || (Math.abs(x) > 3.4 && Math.abs(z) < 1) || z * target.z < 0) continue;
+      const bad = crowding(spots[k]);
+      if (bad < least) [best, least] = [k, bad];
+    }
+    if (item) item.camSpot = best;
+    return spots[best];
+  }
   // 鏡頭：依導播選擇的機位求目標，再以指數平滑追蹤（時間常數約 0.17 s），換機位時平順轉場而非硬切。
   shot(name, ball, event, landing, aspect) {
     const extra = Math.max(0, 1 - aspect);
@@ -269,17 +307,26 @@ export class PointReplay {
       case 'close': {
         const p = event?.pos || ball,
           s = event?.side ?? (Math.sign(p.z) || 1),
-          look = v(p.x * 0.85, Math.min(p.y, 1.7) * 0.6 + 0.35, p.z - s * 0.9);
+          look = v(p.x * 0.85, Math.min(p.y, 1.7) * 0.6 + 0.35, p.z - s * 0.9),
+          inner = p.x > 0 ? -1 : 1,
+          place = side => v(p.x + side * 2.3, 2.6 + extra, clamp(p.z + s * (3.6 + extra * 2), -8.6, 8.6));
         return {
-          pos: v(p.x + (p.x > 0 ? -2.3 : 2.3), 2.6 + extra, T.MathUtils.clamp(p.z + s * (3.6 + extra * 2), -8.6, 8.6)),
+          pos: event
+            ? this.clearSpot(event, p, event.t - 0.45, event.t + 0.35, [place(inner), place(-inner)], true)
+            : place(inner),
           look,
           fov: 48,
         };
       }
       case 'landing': {
-        const p = landing?.pos || ball;
+        const p = landing?.pos || ball,
+          inner = p.x > 0 ? -1 : 1,
+          outer = p.z > 0 ? 1 : -1,
+          place = (side, end) => p.clone().add(v(side * 1.7, 0.62, end * 1.5)),
+          // 先從底線外往場內拍；被擋住時換另一側，再不行就從場內往外拍。
+          spots = [place(inner, outer), place(-inner, outer), place(inner, -outer), place(-inner, -outer)];
         return {
-          pos: p.clone().add(v(p.x > 0 ? -1.7 : 1.7, 0.62, (p.z > 0 ? 1 : -1) * 1.5)),
+          pos: landing ? this.clearSpot(landing, p, landing.t - 0.3, Infinity, spots, false) : spots[0],
           look: p.clone().setY(0.08),
           fov: 36,
         };
@@ -340,7 +387,7 @@ export class PointReplay {
     this.landMark.visible = !!L && !L.call.net && this.cursor >= L.t - 0.02;
     if (this.landMark.visible) {
       this.landMark.position.set(L.pos.x, 0.03, L.pos.z);
-      this.landMark.material.color.setHex(L.call.in ? 0x8dff9f : 0xff6f6f);
+      this.landMark.material.color.setHex(L.call.in ? LANDING_COLOR.in : LANDING_COLOR.out);
     }
     const event = this.lastEvents.reduce(
         (best, e) => (!best || Math.abs(e.t - this.cursor) < Math.abs(best.t - this.cursor) ? e : best),
@@ -354,6 +401,8 @@ export class PointReplay {
         panel = el('replayControls').getBoundingClientRect();
       this.freeFrac = clamp((panel.top - host.top - 8) / host.height, 0.3, 1);
     }
+    // 高度輔助線在近距離鏡頭裡像一根柱子，會擋住球和落點：移到沒有鏡頭看得到的圖層。
+    ballObj.stem.layers.set(name === 'close' || name === 'landing' ? 1 : 0);
     const c = this.camera;
     c.aspect = this.g.cam.camera.aspect;
     const want = this.shot(name, ballObj.model.position, event, L, c.aspect);
@@ -404,6 +453,7 @@ export class PointReplay {
     if (!this.playing) return;
     this.show(this.restore, this.restore, 0);
     this.trail.visible = this.landMark.visible = false;
+    this.g.match.ball.stem.layers.set(0);
     this.g.player.head.visible = true;
     this.playing = false;
     this.auto = false;

@@ -226,6 +226,84 @@ test('自動回放：精彩球會播，普通球和關閉時不播', { timeout: 
   assert.deepEqual(r, { initial: 'highlight', long: true, smash: true, plain: false, fault: false, all: true, off: false });
 }));
 
+test('碰網的羽毛不會穿過球網或瞬間翻轉', { timeout: 60000 }, () => withPage('netcord', {}, async page => {
+  const r = await page.eval(async () => {
+    const THREE = await import('three'), { netTop } = await import('./src/physics.js');
+    const g = __game, B = g.match.ball, V = THREE.Vector3, S = B.model.scale.x;
+    g.renderer.setAnimationLoop(null);
+    const out = {};
+    for (let n = 0; n < 20000; n++) {
+      const smash = n % 2 === 1, kind = smash ? 'smash' : 'drop';
+      B.launch(new V(Math.random() * 3 - 1.5, smash ? 2.5 : .6 + Math.random(), 1 + Math.random() * 4.5),
+        new V(Math.random() * 3 - 1.5, 0, smash ? -4 : -1.3), !smash, kind, g.player);
+      const type = B.netCord ? 'cord' : B.fault === 'net' ? 'net' : null;
+      if (!type) continue;
+      const o = out[type + '-' + kind] ??= { n: 0, through: 0, jump: 0 };
+      if (o.n >= 8) { if (Object.keys(out).length === 4 && Object.values(out).every(x => x.n >= 8)) break; continue; }
+      o.n++;
+      let prev = null;
+      for (let i = Math.round(B.turn.net.tau * 240) - 20, end = i + 80; i < end; i++) {
+        B.poseAt(B, i / 240);
+        const q = B.model.quaternion.clone(), at = B.model.position;
+        if (prev) o.jump = Math.max(o.jump, q.angleTo(prev) * 57.3);
+        prev = q;
+        // 裙口一圈到球頭：掛網不可伸到對面，擦網越過網面的那一段不可低於網帶上緣。
+        for (let h = 0; h <= 8; h++) for (let a = 0; a < 16; a++) {
+          const rad = .01 + .022 * h / 8, w = new V(Math.cos(a * Math.PI / 8) * rad, .011 + .064 * h / 8, Math.sin(a * Math.PI / 8) * rad)
+            .multiplyScalar(S).applyQuaternion(q).add(at), low = netTop(w.x) - w.y;
+          if (low > 0 && (type === 'net' || Math.abs(w.z) < .006)) o.through = Math.max(o.through, type === 'net' ? -w.z : low);
+        }
+      }
+    }
+    return out;
+  });
+  assert.deepEqual(Object.keys(r).sort(), ['cord-drop', 'cord-smash', 'net-drop', 'net-smash']);
+  for (const [k, o] of Object.entries(r)) {
+    assert.ok(o.through < .025, `${k} 羽毛穿過球網 ${(o.through * 100).toFixed(1)} cm`);
+    assert.ok(o.jump < 15, `${k} 羽毛一步轉了 ${o.jump.toFixed(0)}°`);
+  }
+}));
+
+test('回放鏡頭：近拍不顯示高度線，落點圈顏色正確，不被球員擋住', { timeout: 60000 }, () => withPage('replay-camera', {}, async page => {
+  const r = await page.eval(async () => {
+    const THREE = await import('three'), { LANDING_COLOR } = await import('./src/game/replay.js');
+    const sleep = ms => new Promise(r => setTimeout(r, ms)), g = __game, m = g.match, R = g.replay, V = THREE.Vector3, $ = id => document.getElementById(id);
+    $('autoReplay').value = 'all';
+    $('match').click();
+    for (let i = 0; i < 400 && !(m.ball.points && R.frames.length >= 10); i++) { if (m.ready) m.input(false); await sleep(50); }
+    g.renderer.setAnimationLoop(null);
+    const seen = () => m.ball.stem.layers.test(R.camera.layers), out = {};
+    // 球落在接球員腳邊，球員站在預設機位和落點之間。
+    const pos = new V(-3.11, 0, -5.9), land = inside => {
+      R.landing = { t: R.clock, pos, call: { in: inside, net: false, margin: inside ? .1 : -.1 } };
+      for (const f of R.frames) f.players[2].pos.set(-3, 0, -6);
+      Object.assign(m, { over: .001, overInfo: { winner: 0, fault: false, info: '' } });
+      m.pointPause(.01);
+    };
+    for (const inside of [true, false]) {
+      land(inside);
+      $('replayAngle').value = 'landing';
+      R.snap = true; R.paused = true; R.cursor = R.last.at(-1).t; R.renderFrame(0);
+      const eye = R.camera.position, p = R.last.at(-1).players[2].pos, d = pos.clone().sub(eye).setY(0), e = p.clone().sub(eye).setY(0),
+        u = Math.min(1, e.dot(d) / d.lengthSq());
+      out[inside ? 'in' : 'out'] = {
+        color: R.landMark.material.color.getHex() === LANDING_COLOR[inside ? 'in' : 'out'], shown: R.landMark.visible, stem: seen(),
+        clear: u === 1 || e.distanceTo(d.clone().multiplyScalar(u)) >= .4,
+      };
+      $('replayAngle').value = 'broadcast'; R.renderFrame(0);
+      out.wide = seen();
+      $('replayAngle').value = 'landing'; R.renderFrame(0);
+      $('replayExit').click();
+      out.after = seen();
+      R.frames = R.last.slice();
+    }
+    $('replayAngle').value = 'auto';
+    return out;
+  });
+  const ok = { color: true, shown: true, stem: false, clear: true };
+  assert.deepEqual(r, { in: ok, wide: true, after: true, out: ok });
+}));
+
 test('比賽：打完數分，慢動作回放有軌跡與落點', { timeout: 120000 }, () => withPage('match', {}, async page => {
   const r = await page.eval(async () => {
     const sleep = ms => new Promise(r => setTimeout(r, ms)), g = __game;

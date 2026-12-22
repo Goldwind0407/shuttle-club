@@ -8,7 +8,9 @@ import { aiLevel, trainingPrefs } from './prefs.js';
 import { reachAt } from './tactics.js';
 
 export const _q = new T.Quaternion(),
-  _look = v();
+  _look = v(),
+  _arc = new T.Quaternion(),
+  _still = new T.Quaternion();
 // 手動拍面的基準：往正前方這個深度（離網公尺）的標準出球；拍面仰角、方向、力道滑桿是在這個基準上調整。
 // 以前用固定的速度與角度，不管站在哪裡都一樣，預設值下從後場吊球、殺球常常打不過網。
 export const MANUAL_DEPTH = {
@@ -63,6 +65,26 @@ export function shuttleGeometry(parent) {
     parent.scale.setScalar(query.matches ? SHUTTLE_VISUAL_SCALE.mobileLandscape : SHUTTLE_VISUAL_SCALE.desktop);
   resize();
   query.addEventListener('change', resize);
+}
+/**
+ * 球碰到網子的時刻與之後的羽毛朝向。路徑上速度在碰網那一步突然改變，直接照速度擺姿態，羽毛會瞬間翻轉並穿過網子。
+ * 擦網：網帶把羽毛往上頂，越過網帶時羽毛在後上方。掛網：羽毛留在擊球方，順著網面往下掉。
+ */
+function netTouch(pts, cord, fault) {
+  if (!cord && fault !== 'net') return null;
+  const way = Math.sign(pts[1].z - pts[0].z),
+    i = cord
+      ? pts.findIndex(p => p.z * way > 0)
+      : pts.findIndex((p, n) => n + 1 < pts.length && (pts[n + 1].z - p.z) * way < 0);
+  if (i < 1) return null;
+  const back = pts[0].clone().sub(pts[1]).setY(0).normalize(),
+    lift = T.MathUtils.degToRad(cord ? 28 : 55);
+  // 掛網那一步球會被移到網前，方向已經不準，所以從前一步開始接手。
+  return { tau: (cord ? i : i - 1) * Phys.STEP, cord, rest: back.multiplyScalar(Math.cos(lift)).setY(Math.sin(lift)) };
+}
+/** 單位向量 a 沿最短弧轉向 b，t = 0～1；結果寫回 a。 */
+function swingTo(a, b, t) {
+  return a.applyQuaternion(_arc.setFromUnitVectors(a, b).slerp(_still, 1 - t));
 }
 export class Shuttlecock {
   constructor(scene) {
@@ -213,7 +235,7 @@ export class Shuttlecock {
       axis = a.clone().cross(b);
     if (axis.lengthSq() < 1e-6) axis.set(-out.z, 0, out.x);
     if (axis.lengthSq() < 1e-6) axis.set(1, 0, 0);
-    this.turn = { theta0: a.angleTo(b), axis: axis.normalize() };
+    this.turn = { theta0: a.angleTo(b), axis: axis.normalize(), net: netTouch(this.points, result.cord, result.fault) };
     this.model.visible = true;
     this.poseAt(this, 0);
   }
@@ -243,19 +265,41 @@ export class Shuttlecock {
     if (i < 0 || bp.length < 2) return out.copy(bp[0]);
     return out.lerpVectors(bp[i], bp[Math.min(i + 1, bp.length - 1)], Math.min(1, n - i));
   }
+  /** 只看速度與出拍後翻轉的羽毛朝向（球頭在前、羽毛在後）；路徑停住時回傳 null。 */
+  flightSkirt(rec, tau) {
+    const pts = rec.points,
+      k = Math.min(Math.floor(Math.max(0, Math.min(tau, rec.duration)) / Phys.STEP), pts.length - 2),
+      vel = pts[k + 1].clone().sub(pts[k]);
+    if (vel.lengthSq() < 1e-12) return null;
+    vel.normalize();
+    const skirt = vel.clone().negate(),
+      axis = rec.turn.axis.clone().addScaledVector(vel, -rec.turn.axis.dot(vel));
+    if (axis.lengthSq() > 1e-6)
+      skirt.applyQuaternion(_q.setFromAxisAngle(axis.normalize(), Phys.turnoverAngle(rec.turn.theta0, tau)));
+    return skirt;
+  }
+  /** 羽毛朝向，含碰網前後的過渡。 */
+  skirtAt(rec, tau) {
+    const skirt = this.flightSkirt(rec, tau),
+      net = rec.turn.net,
+      s = net ? tau - net.tau : -1,
+      smooth = T.MathUtils.smoothstep;
+    if (!skirt || !net || s < -0.035) return skirt;
+    if (net.cord) {
+      if (s < 0) return swingTo(skirt, net.rest, smooth(s, -0.035, 0));
+      return swingTo(net.rest.clone(), skirt, smooth(s, 0.12, 0.4));
+    }
+    if (s < 0) return skirt;
+    const held = this.flightSkirt(rec, net.tau - Phys.STEP) || net.rest.clone();
+    return swingTo(swingTo(held, net.rest, smooth(s, 0, 0.12)), skirt, smooth(s, 0.25, 0.6));
+  }
   poseAt(rec, tau) {
     const m = this.model,
       pts = rec.points;
     this.positionAt(rec, tau, m.position);
     if (tau < rec.duration || !rec.bounce?.length) {
-      const k = Math.min(Math.floor(Math.max(0, Math.min(tau, rec.duration)) / Phys.STEP), pts.length - 2),
-        vel = pts[k + 1].clone().sub(pts[k]);
-      if (vel.lengthSq() < 1e-12) return;
-      vel.normalize();
-      const skirt = vel.clone().negate(),
-        axis = rec.turn.axis.clone().addScaledVector(vel, -rec.turn.axis.dot(vel));
-      if (axis.lengthSq() > 1e-6)
-        skirt.applyQuaternion(_q.setFromAxisAngle(axis.normalize(), Phys.turnoverAngle(rec.turn.theta0, tau)));
+      const skirt = this.skirtAt(rec, tau);
+      if (!skirt) return;
       m.quaternion.setFromUnitVectors(_up, skirt);
       this.landQ = m.quaternion.clone();
     } else {
