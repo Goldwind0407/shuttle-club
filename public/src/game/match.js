@@ -898,6 +898,9 @@ export class BadmintonMatch {
     const g = this.game,
       r = g.replay;
     r.finish();
+    // 要在 serve() 之前判斷：serve() 會把拍數歸零。
+    const mode = el('autoReplay').value,
+      highlight = Director.isHighlight({ hits: this.hits, lastKind: this.lastKind, fault, cord: this.ball.netCord });
     const done = Rules.gameWinner(this.score, this.target) !== null;
     if (done) {
       g.transition('finished');
@@ -910,8 +913,6 @@ export class BadmintonMatch {
       const mine = this.server === 0 && (this.single || this.serverPlayer === this.game.player);
       el('matchInfo').textContent = info + (mine ? '\n輪到你發球。' : '');
     }
-    const mode = el('autoReplay').value,
-      highlight = Director.isHighlight({ hits: this.hits, lastKind: this.lastKind, fault, cord: this.ball.netCord });
     // 比賽結束改顯示結算卡（可從卡片看最後一分），不再自動播放。
     if (!done && (mode === 'all' || (mode === 'highlight' && highlight))) r.play(true);
   }

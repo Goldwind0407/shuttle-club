@@ -197,6 +197,35 @@ test('載入：沒有錯誤訊息，雙指縮放已鎖定', { timeout: 60000 }, 
   assert.equal(r.state, 'free');
 }));
 
+test('自動回放：精彩球會播，普通球和關閉時不播', { timeout: 60000 }, () => withPage('autoreplay', {}, async page => {
+  const r = await page.eval(async () => {
+    const sleep = ms => new Promise(r => setTimeout(r, ms)), g = __game, m = g.match, $ = id => document.getElementById(id);
+    const out = { initial: $('autoReplay').value };
+    $('match').click();
+    for (let i = 0; i < 400 && !(m.ball.points && g.replay.frames.length >= 10); i++) { if (m.ready) m.input(false); await sleep(50); }
+    // 直接指定這一分怎麼結束，走真正的得分流程，看回放有沒有開始。
+    const point = (mode, hits, lastKind, fault = false) => {
+      $('autoReplay').value = mode;
+      Object.assign(m, { hits, lastKind, over: .001, overInfo: { winner: 0, fault, info: '' } });
+      m.ball.netCord = false;
+      m.pointPause(.01);
+      const played = g.replay.playing;
+      if (played) $('replayExit').click();
+      // 離開回放後補一段畫面，下一分才有東西可播。
+      g.replay.frames = g.replay.last.slice();
+      return played;
+    };
+    out.long = point('highlight', 14, 'clear');
+    out.smash = point('highlight', 5, 'smash');
+    out.plain = point('highlight', 5, 'clear');
+    out.fault = point('highlight', 5, 'smash', true);
+    out.all = point('all', 2, 'clear');
+    out.off = point('off', 20, 'smash');
+    return out;
+  });
+  assert.deepEqual(r, { initial: 'highlight', long: true, smash: true, plain: false, fault: false, all: true, off: false });
+}));
+
 test('比賽：打完數分，慢動作回放有軌跡與落點', { timeout: 120000 }, () => withPage('match', {}, async page => {
   const r = await page.eval(async () => {
     const sleep = ms => new Promise(r => setTimeout(r, ms)), g = __game;
