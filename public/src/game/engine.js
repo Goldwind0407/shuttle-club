@@ -992,8 +992,13 @@ export class SimulatorEngine {
       el('padMain').disabled = true;
       for (const id of ['padDrop', 'padKill', 'padSmash']) el(id).hidden = true;
     }
-    const score = '藍 ' + this.match.score[0] + ' ─ ' + this.match.score[1] + ' 紅';
-    if (el('liveScore').textContent !== score) el('liveScore').textContent = score;
+    const board = el('liveScore'),
+      serve = this.state === 'rally' ? String(this.match.server) : '';
+    board.querySelectorAll('em').forEach((e, i) => {
+      const n = String(this.match.score[i]);
+      if (e.textContent !== n) e.textContent = n;
+    });
+    if (board.dataset.serve !== serve) board.dataset.serve = serve;
   }
   bindTouch() {
     const zone = el('stickZone'),

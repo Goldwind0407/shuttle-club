@@ -864,3 +864,51 @@ test('鍵盤移動：方向鍵和 WASD 走同一個方向，可混按，放開�
   assert.equal(await page.eval('scrollY'), 0, '方向鍵不捲動頁面');
   assert.ok(await page.eval('document.documentElement.scrollHeight > innerHeight'), '這個尺寸的頁面本來可以捲動');
 }));
+
+// 小螢幕最容易擠在一起：比分、視角、工具列、搖桿和擊球鍵不能互相重疊或超出畫面，觸控按鈕至少 44 px 高。
+test('介面排版：各種螢幕尺寸不重疊、不超出畫面', { timeout: 90000 }, async () => {
+  for (const [width, height, mobile = true] of [[667, 375], [844, 390], [932, 430], [360, 640], [390, 844], [768, 1024], [1024, 700, false], [1440, 900, false]])
+    await withPage(`layout-${width}x${height}`, { width, height, mobile }, async page => {
+      const r = await page.eval(async () => {
+        const g = window.__game, $ = id => document.getElementById(id), bad = [];
+        const shown = e => e && e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden';
+        const check = (state, selectors) => {
+          if (document.documentElement.scrollWidth > innerWidth) bad.push(state + '：頁面可以左右捲動 ' + document.documentElement.scrollWidth);
+          const list = selectors.map(s => [s, document.querySelector(s)]).filter(([, e]) => shown(e)).map(([s, e]) => [s, e.getBoundingClientRect()]);
+          list.forEach(([a, p], i) => {
+            if (p.left < -1 || p.right > innerWidth + 1) bad.push(`${state}：${a} 超出畫面`);
+            for (const [b, q] of list.slice(i + 1))
+              if (p.left < q.right - 1 && q.left < p.right - 1 && p.top < q.bottom - 1 && q.top < p.bottom - 1) bad.push(`${state}：${a} 和 ${b} 重疊`);
+          });
+          if (matchMedia('(pointer:coarse)').matches)
+            for (const b of document.querySelectorAll('.landscape-tools button,.padActions button,.tabs button,#quickMenu nav button,.primary,.rc-actions button'))
+              if (shown(b) && b.getBoundingClientRect().height < 43.5) bad.push(`${state}：${b.id || b.textContent} 高度只有 ${b.getBoundingClientRect().height}`);
+        };
+        const court = ['.hud', '#liveScore', '.landscape-tools', '#stick', '#padActions', '#aimHud', '#jumpHud', '#guide'];
+        const fixed = court.filter(s => s !== '#aimHud' && s !== '#jumpHud'); // 橫屏時這兩顆在 #padActions 裡面
+        const inPad = () => $('padActions').contains($('aimHud'));
+        g.renderer.setAnimationLoop(null);
+        check('首頁', fixed);
+        $('match').click(); $('coachSkip').click(); g.padLabels();
+        check('發球', inPad() ? fixed : court);
+        g.match.input(false); for (let i = 0; i < 90; i++) g.update(1 / 120, 1 / 120, false); g.padLabels(); g.trainingHUD();
+        check('來回', inPad() ? fixed : court);
+        g.match.score = [21, 19]; g.state = 'finished'; g.showResult(0);
+        // 內容放到最多：六項能力、關鍵失分、練弱點按鈕都出現時也要放得下。
+        $('rcAbilities').innerHTML = Array(6).fill('<div class="rc-ab"><span>站位</span><b>82</b><em class="up">↑4</em></div>').join('');
+        $('rcKey').hidden = $('rcPractice').hidden = false; $('rcKey').textContent = '關鍵失分（14 : 15）：反手後場回球太短，被對手殺球得分。'; $('rcPractice').textContent = '練弱點：出拍時機';
+        g.padLabels();
+        check('結算', ['#resultCard', '.hud', '#liveScore', '.landscape-tools', '#stick', '#padActions'].slice(0, innerWidth > innerHeight ? 6 : 4));
+        const card = $('resultCard').getBoundingClientRect(), again = $('rcAgain').getBoundingClientRect();
+        if (card.top < 0 || card.bottom > innerHeight && innerWidth > innerHeight) bad.push('結算：卡片超出畫面');
+        if (again.bottom > card.bottom || document.elementFromPoint(again.x + again.width / 2, again.y + again.height / 2) !== $('rcAgain')) bad.push('結算：「再打一場」按不到');
+        $('resultCard').hidden = true; g.padLabels();
+        if (shown($('padMenu'))) {
+          $('padMenu').click();
+          for (const b of document.querySelectorAll('[data-menu]')) if (b.tagName === 'BUTTON') { b.click(); check('選單 ' + b.textContent, ['.topline', 'aside', '.landscape-tools']); }
+        }
+        return bad;
+      });
+      assert.deepEqual(r, [], `${width}×${height}`);
+    });
+});

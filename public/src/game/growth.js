@@ -97,5 +97,5 @@ export function sparkline(values, w = 64, h = 18) {
       (v, i) => `${((i / (values.length - 1)) * (w - 2) + 1).toFixed(1)},${(h - 1 - (v / 100) * (h - 2)).toFixed(1)}`,
     )
     .join(' ');
-  return `<svg class="g-spark" viewBox="0 0 ${w} ${h}" aria-hidden="true"><polyline points="${pts}" fill="none" stroke="#cefa69" stroke-width="1.5"/></svg>`;
+  return `<svg class="g-spark" viewBox="0 0 ${w} ${h}" aria-hidden="true"><polyline points="${pts}" fill="none" stroke="#a6bbb0" stroke-width="1.5"/></svg>`;
 }

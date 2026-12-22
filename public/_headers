@@ -15,6 +15,9 @@
 /src/*
   Cache-Control: no-cache
 
+/styles/*
+  Cache-Control: no-cache
+
 /game.webmanifest
   Cache-Control: no-cache
 

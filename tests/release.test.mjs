@@ -19,4 +19,9 @@ test('離線快取清單：包含所有遊戲模組，且列出的檔案都存�
   for (const path of list) if (path !== './') assert.ok(fs.existsSync(new URL('../public/' + path, import.meta.url)), '檔案不存在：' + path);
   for (const dir of ['src', 'src/game']) for (const f of fs.readdirSync(new URL('../public/' + dir, import.meta.url)))
     if (f.endsWith('.js')) assert.ok(list.includes(`${dir}/${f}`), '快取清單漏了 ' + dir + '/' + f);
+  // 樣式檔和它用到的字型少了任一個，離線時介面會走樣。
+  for (const f of fs.readdirSync(new URL('../public/styles', import.meta.url))) {
+    assert.ok(list.includes('styles/' + f), '快取清單漏了 styles/' + f);
+    for (const [, url] of read('public/styles/' + f).matchAll(/url\('\.\.\/([^']+)'\)/g)) assert.ok(list.includes(url), '快取清單漏了 ' + url);
+  }
 });

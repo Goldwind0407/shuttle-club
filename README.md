@@ -44,7 +44,8 @@ npm run e2e         # 瀏覽器端對端測試（需要本機有 Chrome 或 Edge
 
 ```
 public/              網站本體（部署時只上傳這個資料夾）
-  index.html         頁面與介面
+  index.html         頁面結構
+  styles/ui.css      介面樣式
   src/game/          遊戲程式（原生 ES 模組）
     match.js         比賽流程
     ai.js            電腦的強度、打法、反應、選球、落點
@@ -55,7 +56,7 @@ public/              網站本體（部署時只上傳這個資料夾）
     ...
   src/physics.js     羽球飛行物理
   src/rules.js       計分與判界
-  assets/            three.js、球員模型（player.glb）
+  assets/            three.js、球員模型（player.glb）、字型
 tests/               Node 單元測試
 tests/e2e/           無頭瀏覽器測試
 mocap-src/tools/     動作捕捉流程：影片 → MediaPipe 姿勢 → 遊戲骨架
@@ -76,4 +77,5 @@ npm run deploy          # 第一次執行會開瀏覽器登入 Cloudflare
 ## 授權與來源
 
 - three.js r170、OrbitControls、GLTFLoader 採 MIT 授權，授權條款見 [public/assets/LICENSE](public/assets/LICENSE)。
+- 比分數字使用 Barlow Semi Condensed 字型，採 SIL OFL 1.1 授權，條款見 [public/assets/fonts/OFL.txt](public/assets/fonts/OFL.txt)。
 - 球員動作是用 MediaPipe 從公開教學影片擷取的姿勢資料，僅供非商業用途。原始影片不收錄在這個倉庫裡。
