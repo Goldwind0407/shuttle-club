@@ -447,23 +447,26 @@ test('揮拍不是點一下：時機剛好時先前揮再擊球、不多揮空�
     const el = id => document.getElementById(id); el('autoReplay').checked = false; el('format').value = 'single';
     g.reset(); g.transition('rally'); g.match.start();
     const m = g.match, me = g.player, V = me.root.position.constructor, out = { swings: [], serve: null };
+    // 拍頭相對身體走過的路徑長（公尺）：每一幀都要真的在畫面上移動，不靠姿勢瞬間跳動。
+    const tip = () => { me.root.updateMatrixWorld(true); return me.racket.localToWorld(new V(0, .54, 0)).sub(me.root.position); };
     let inRange = 0;
     for (let i = 0; i < 120 * 40 && out.swings.length < 3; i++) {
       if (m.ready && m.server === 0 && !m.serveIn) {
-        const before = m.ready; m.input(false); let wait = 0, low = 9, high = -9;
-        while (m.ready && wait < 60) { g.update(1 / 120, 1 / 120, false); wait++; me.root.updateMatrixWorld(true); const y = me.racket.localToWorld(new V(0, .54, 0)).y; low = Math.min(low, y); high = Math.max(high, y); }
-        out.serve ??= { waited: wait / 120, launched: before && !m.ready, tipRange: +(high - low).toFixed(2) };
+        for (let k = 0; k < 40; k++) me.pose(1 / 120); // 站好發球準備姿勢
+        const before = m.ready; let wait = 0, path = 0, at = tip(), jump = 0; m.input(false);
+        while (m.ready && wait < 60) { g.update(1 / 120, 1 / 120, false); wait++; const now = tip(), d = now.distanceTo(at); path += d; jump = Math.max(jump, d); at = now; }
+        out.serve ??= { waited: wait / 120, launched: before && !m.ready, path: +path.toFixed(2), jump: +jump.toFixed(2) };
         continue;
       }
       if (!m.ready && m.routeGoal) me.target = m.routeGoal.clone();
       const mine = !m.ready && !m.over && m.receiving === 0 && m.receiver === me;
       inRange = mine && m.canPlay('clear') ? inRange + 1 : 0;
       if (inRange === 1) {
-        const hits = m.hits, t0 = g.replay.clock; m.input(false); let k = 0, low = 9, high = -9, hitAt = null;
-        while (k < 30) { g.update(1 / 120, 1 / 120, false); k++; me.root.updateMatrixWorld(true); const y = me.racket.localToWorld(new V(0, .54, 0)).y;
-          if (hitAt == null) { low = Math.min(low, y); high = Math.max(high, y); } if (hitAt == null && m.hits > hits) hitAt = k / 120; }
+        const hits = m.hits, t0 = g.replay.clock; let k = 0, path = 0, at = tip(), hitAt = null; m.input(false);
+        while (k < 30) { g.update(1 / 120, 1 / 120, false); k++; const now = tip();
+          if (hitAt == null) path += now.distanceTo(at); at = now; if (hitAt == null && m.hits > hits) hitAt = k / 120; }
         const frames = g.replay.frames.filter(f => f.t > t0 && f.t <= t0 + .2).length;
-        out.swings.push({ hitAt, tipRange: +(high - low).toFixed(2), frames });
+        out.swings.push({ hitAt, path: +path.toFixed(2), frames });
         inRange = 0; continue;
       }
       g.update(1 / 120, 1 / 120, false);
@@ -475,10 +478,11 @@ test('揮拍不是點一下：時機剛好時先前揮再擊球、不多揮空�
   for (const s of r.swings) {
     assert.ok(s.hitAt != null, '時機剛好時一定要打到（不可因前揮而揮空）：' + JSON.stringify(s));
     assert.ok(s.hitAt >= .03 && s.hitAt <= .1, '擊球前要有前揮（約 0.08 秒）：' + JSON.stringify(s));
-    assert.ok(s.tipRange > .3, '前揮時拍頭要有明顯移動：' + JSON.stringify(s));
+    assert.ok(s.path > 1, '前揮時拍頭要走超過 1 公尺：' + JSON.stringify(s));
     assert.ok(s.frames >= 20, '揮拍期間回放要 120 Hz 取樣：' + JSON.stringify(s));
   }
-  assert.ok(r.serve && r.serve.launched && r.serve.waited >= .1 && r.serve.waited <= .25 && r.serve.tipRange > .3, '發球要先引拍再發出：' + JSON.stringify(r.serve));
+  assert.ok(r.serve && r.serve.launched && r.serve.waited >= .1 && r.serve.waited <= .25 && r.serve.path > .5, '發球要先引拍再發出：' + JSON.stringify(r.serve));
+  assert.ok(r.serve.jump < .35, '發球準備到引拍要接得上，拍頭不可瞬移：' + JSON.stringify(r.serve));
 }));
 
 test('全動作連續：12 種擊球與飛撲照實際流程播放，不跳動、不穿地；跳殺在空中擊球', { timeout: 90000 }, () => withPage('all-actions', {}, async page => {
@@ -532,6 +536,54 @@ test('全動作連續：12 種擊球與飛撲照實際流程播放，不跳動�
   assert.ok(r.human, '玩家：頭頂高球到位時自動起跳');
   assert.ok(r.aiPlan === 'smash' ? r.aiJump : !r.aiJump, '電腦：決定殺球才起跳：' + JSON.stringify(r));
   assert.ok(!r.lowBall, '低於 2.15 m 的球不起跳');
+}));
+
+test('持拍手自然：近身、低手、跑動中擊球都對準球，手腕不反折、球拍不穿身；換動作時軀幹與腿不頓挫；飛撲球拍不穿地', { timeout: 60000 }, () => withPage('arm-natural', {}, async page => {
+  const r = await page.eval(async () => {
+    const g = __game; await g.motionReady; g.renderer.setAnimationLoop(null); g.reset(); g.state = 'rally';
+    const p = g.player, V = p.root.position.constructor, none = new Set(), dt = 1 / 120, arm = p.arms[1], elbow = arm.userData.elbow;
+    for (const q of g.match.teams.flat()) if (q !== p) q.root.position.set(9, 0, 9);
+    const FORE = new V(0, -.17, -.12), at = (n, x, y, z) => n.localToWorld(new V(x, y, z));
+    // 球衣截面（橢圓）與頭（球）：球拍取拍桿與拍框，量陷入多深
+    const shirt = [[.15, .9], [.183, .96], [.18, 1.04], [.223, 1.2], [.249, 1.32], [.22, 1.38], [.106, 1.425]];
+    const inside = () => {
+      p.root.updateMatrixWorld(true); let worst = 0; const head = p.head.getWorldPosition(new V());
+      for (let k = 0; k < 14; k++) {
+        const w = k > 11 ? at(p.racket, 0, .1 * (k - 10), 0) : at(p.racket, .14 * Math.cos(k * Math.PI / 6), .54 + .189 * Math.sin(k * Math.PI / 6), 0);
+        worst = Math.max(worst, .173 - w.distanceTo(head));
+        const l = p.upperBody.worldToLocal(w), i = shirt.findIndex(([, y]) => l.y < y); if (i < 1) continue;
+        const [r0, y0] = shirt[i - 1], [r1, y1] = shirt[i], R = r0 + (r1 - r0) * (l.y - y0) / (y1 - y0);
+        worst = Math.max(worst, (1 - Math.hypot(l.x / R, l.z / (R * .72))) * R * .72);
+      }
+      return worst;
+    };
+    const wrist = () => new V(0, 1, 0).applyQuaternion(p.racket.quaternion).angleTo(FORE) * 180 / Math.PI;
+    const body = [p.chest, p.upperBody, ...p.legs.flatMap(l => [l.hip, l.knee])], hits = []; let follow = 0, deep = 0;
+    const strokes = [['clear', 3.6, [[.25, 2.25], [.05, 2.1], [.5, 1.7], [.4, .8], [.15, 1.15], [-.45, .7], [-.15, 1.05]]], ['smash', 3.6, [[.25, 2.35], [.05, 2.2]]], ['drop', 3.6, [[.3, 2.3]]], ['drop', 1.9, [[.45, 1.05], [.15, 1.13], [-.45, 1], [-.1, 1]]]];
+    for (const [kind, z, points] of strokes) for (const [x, y] of points) for (const [vx, vz] of [[0, 0], [0, -3], [0, 3], [3, 0]]) {
+      p.reset(z, 0); p.motion.reset(); for (let i = 0; i < 60; i++) { p.vel.set(vx, 0, vz); p.pose(dt); }
+      const ball = new V(x, y, z - .35); let prev = null, jolt = 0, hit = null; p.swingTo(kind, ball, .08);
+      for (let i = 0; i < 44; i++) {
+        prev = body.map(j => j.quaternion.clone());
+        if (i === 9) { p.impact(kind, ball.clone()); hit = { miss: at(p.racket, 0, .54, 0).distanceTo(ball), wrist: wrist(), inside: inside() }; }
+        p.vel.set(vx, 0, vz).multiplyScalar(Math.max(0, 1 - i / 20)); p.pose(dt);
+        if (i < 7) jolt = Math.max(jolt, ...body.map((j, k) => j.quaternion.angleTo(prev[k]) / dt));
+        if (i > 12) { follow++; if (inside() > .03) deep++; }
+      }
+      hits.push({ name: `${kind} x${x} y${y} v${vx},${vz}`, ...hit, jolt });
+    }
+    p.reset(4, -.8); for (let i = 0; i < 20; i++) p.update(dt, none);
+    const ball = new V(1.1, .3, 3.9); p.swing('save', ball); p.startDive(ball); let floor = 9;
+    for (let i = 0; p.dive; i++) { if (i === 16) p.impact('save', ball.clone()); p.update(dt, none); p.root.updateMatrixWorld(true); for (let k = 0; k < 12; k++) floor = Math.min(floor, at(p.racket, .14 * Math.cos(k * Math.PI / 6), .54 + .189 * Math.sin(k * Math.PI / 6), 0).y); }
+    return { hits, deep: deep / follow, floor };
+  });
+  const share = f => r.hits.filter(f).length / r.hits.length, list = f => JSON.stringify(r.hits.filter(f).slice(0, 4));
+  assert.ok(r.hits.every(h => h.miss < .12), '拍面要對準球：' + list(h => h.miss >= .12));
+  assert.ok(share(h => h.wrist > 120) <= .05, '擊球時手腕不可反折超過 120°：' + share(h => h.wrist > 120) + list(h => h.wrist > 120));
+  assert.ok(share(h => h.inside > .03) <= .1, '擊球時球拍不可穿進身體：' + share(h => h.inside > .03) + list(h => h.inside > .03));
+  assert.ok(r.deep <= .05, '收拍時球拍不可穿進身體：' + r.deep);
+  assert.ok(r.hits.every(h => h.jolt < 40), '起揮時軀幹與腿不可頓挫：' + list(h => h.jolt >= 40));
+  assert.ok(r.floor > -.08, '飛撲時球拍不可穿進地板：' + r.floor);
 }));
 
 test('第三期：飛撲、撲球、跳殺使用實拍；飛撲側倒不穿地，結束後骨盆回正', { timeout: 60000 }, () => withPage('phase3', {}, async page => {

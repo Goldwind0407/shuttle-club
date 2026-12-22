@@ -1,6 +1,7 @@
 // 球員：模型、外觀編輯、揮拍姿勢與 IK、動作捕捉播放（MotionPlayer）。
 // 由 index.html 拆出；各檔以原生 ES 模組互相匯入，不需建置步驟。
 import * as T from 'three';
+import { Inertia, depthAt, leanToward, nudge, rotateBy, rotationBetween, solveArm } from './armik.js';
 import { bar, clamp, el, mat, mesh, storage, v } from './core.js';
 import { lettering } from './court.js';
 import { Footwork } from './footwork.js';
@@ -67,6 +68,15 @@ export const WHIP = {
   highServe: [0.9, 0.03, 0.8],
   lowServe: [0.25, 0.05, 0.25],
 };
+// 防穿模檢查的球拍取樣點：拍桿兩點、拍框一圈。
+const RACKET_POINTS = [
+  v(0, 0.14, 0),
+  v(0, 0.27, 0),
+  ...Array.from({ length: 10 }, (_, i) =>
+    v(0.14 * Math.cos((i * Math.PI) / 5), 0.54 + 0.189 * Math.sin((i * Math.PI) / 5), 0),
+  ),
+];
+const _bodyInverse = new T.Matrix4();
 const _wa = new T.Vector3(),
   _ws = new T.Vector3(),
   _wl = new T.Vector3(),
@@ -84,6 +94,11 @@ export const CONTACT_AT = 0.43,
   _qa = new T.Quaternion(),
   _qe = new T.Quaternion(),
   _qr = new T.Quaternion();
+// 骨頭在靜止姿勢的方向：上臂、前臂、拍桿。
+const UPPER_ARM = v(0.065, -0.23, 0).normalize(),
+  FOREARM = v(0, -0.17, -0.12).normalize(),
+  SHAFT = v(0, 1, 0),
+  MAX_WRIST = (120 * Math.PI) / 180;
 export const hairStyles = {
   crop: '俐落短髮',
   sweep: '側分',
@@ -495,6 +510,10 @@ export class MotionPlayer {
     this.legMocap = 1;
     this.tail = null;
     this.fade = null;
+    this.lastStroke = null;
+    this.takeOver = false;
+    this.grounded = undefined;
+    for (const { inertia } of this.blends || []) inertia.clear();
     this.player.footwork?.reset();
     for (const [name, action] of this.actions) {
       action.time = 0;
@@ -510,19 +529,26 @@ export class MotionPlayer {
     p.arms.forEach((arm, i) => arm.quaternion.copy(f.arms[i]));
     f.active = false;
   }
-  correctLiftTorso(previousAngle) {
+  /** 正手挑球時軀幹要往回扶正幾弧度（前傾最多 45 度）。 */
+  liftAngle() {
     // 隨揮淡出（tail）期間也要修正，否則揮拍計時結束那一幀修正突然消失，手臂會跳。
-    if ((this.strokeSample ?? this.tailSample)?.clip.name !== 'lift-fh') return;
+    if ((this.strokeSample ?? this.tailSample)?.clip.name !== 'lift-fh') return 0;
     const p = this.player,
-      f = this.liftFrame,
-      upper = p.upperBody;
+      f = this.liftFrame;
     const vertical = f.direction
       .copy(_up)
-      .applyQuaternion(f.rotation.copy(p.chest.quaternion).multiply(upper.quaternion).invert());
+      .applyQuaternion(f.rotation.copy(p.chest.quaternion).multiply(p.upperBody.quaternion).invert());
     // Rotate about the line joining the shoulders. Lateral lean stays captured.
     const pitch = Math.atan2(vertical.z, vertical.y);
     const limit = Math.acos(Math.min(1, Math.SQRT1_2 / Math.hypot(vertical.y, vertical.z)));
-    const angle = previousAngle ?? Math.max(0, pitch - limit);
+    return Math.max(0, pitch - limit);
+  }
+  correctLiftTorso(previousAngle) {
+    if ((this.strokeSample ?? this.tailSample)?.clip.name !== 'lift-fh') return;
+    const p = this.player,
+      f = this.liftFrame,
+      upper = p.upperBody,
+      angle = previousAngle ?? this.liftAngle();
     if (angle === 0) return;
     f.active = true;
     f.upper.copy(upper.quaternion);
@@ -551,10 +577,7 @@ export class MotionPlayer {
     const p = this.player;
     this.strokeSample = sample;
     this.headBase.copy(p.head.quaternion);
-    const elapsed = p.strokeDur - p.stroke;
-    // 只在開始時淡入；結束後不立刻彈回，由 tail 繼續播隨揮再淡出。
-    const weight =
-      p.fromServe && sample.clip.name.startsWith('serve-') ? 1 : T.MathUtils.smoothstep(p.swingAge ?? elapsed, 0, 0.05);
+    // 揮拍片段一開始就全權播放，和前一個動作的差距由 blendMotion 平滑收掉；結束後由 tail 繼續播隨揮再淡出。
     const fromPrep = p.prepClip === 'over' ? sample.clip.name.startsWith('overhead-') : sample.clip.name === p.prepClip;
     sample.time = captureTime(
       1 - p.stroke / p.strokeDur,
@@ -564,13 +587,16 @@ export class MotionPlayer {
       p.strokeDur,
       p.strokeP0 || 0,
     );
-    const legs = legWeight ?? (speed < 0.3 && sample.clip.name.startsWith('overhead-') ? 0.5 : 0);
+    // 站定才用實拍的腿；整個揮拍只在開始時決定一次，中途減速時腿不會突然換動作。
+    if (p.blendStroke || sample !== this.lastStroke)
+      this.strokeLegs = speed < 0.3 && sample.clip.name.startsWith('overhead-') ? 0.5 : 0;
+    const legs = legWeight ?? this.strokeLegs;
     this.tail = { sample, time: sample.time, age: 0, legs };
     for (const { name, node, curve, leg } of sample.tracks) {
       if (leg && !legs) continue;
       this.rotation.fromArray(curve.evaluate(sample.time));
       if (name === 'RHand') this.rotation.multiply(this.grip);
-      node.quaternion.slerp(this.rotation, leg ? weight * legs : weight);
+      node.quaternion.slerp(this.rotation, leg ? legs : 1);
       if (name === 'UpperBody') node.position.copy(this.upperRest).applyQuaternion(node.quaternion);
     }
   }
@@ -701,7 +727,8 @@ export class MotionPlayer {
       }
     }
     this.mixer.update(dt);
-    const stroke = p.stroke && this.strokeClips.get(selectStrokeClip(p.shot, p.strokeHeight, p.strokeZ, p.backhand));
+    const stroke =
+      p.stroke && this.strokeClips.get(selectStrokeClip(p.shot, p.strokeHeight, p.strokeZ, p.strokeBackhand));
     // 發球準備直接用發球實拍片段的第一格，發球時從同一格接著播（不再從程序化姿勢跳到實拍）。
     const serveClip = p.servePrep && this.strokeClips.get(p.servePrep === 'highServe' ? 'serve-high' : 'serve-low');
     const upperFree = (!p.stroke || stroke) && (!p.servePrep || serveClip);
@@ -784,7 +811,43 @@ export class MotionPlayer {
           node.quaternion.copy(q).slerp(this.rotation, w);
         }
     }
+    this.blendMotion(dt, stroke || null, airborne);
     this.savePose();
+  }
+  /**
+   * 跑動→揮拍、步伐→弓箭步／起跳：從畫面上的姿勢和轉動速度接到新動作（慣性過渡，見 armik.js）。
+   * 手臂在擊球前收完；軀幹與腿離球遠，多用一點時間。
+   */
+  blendMotion(dt, stroke, airborne) {
+    const p = this.player,
+      grounded = !airborne && !(p.lunge > 0),
+      newStroke = p.blendStroke || (stroke && stroke !== this.lastStroke),
+      newStep = this.grounded !== undefined && grounded !== this.grounded,
+      takeOver = this.takeOver;
+    this.blends ??= p.shownJoints.map(node => ({
+      node,
+      leg: p.legs.some(l => [l.hip, l.knee, l.shoe, l.toe].includes(node)),
+      torso: [p.chest, p.upperBody, p.head].includes(node),
+      inertia: new Inertia(),
+    }));
+    if (newStroke) this.armRate = T.MathUtils.clamp(4.5 / Math.max(0.05, p.whip?.lead || 0), 16, 56);
+    p.blendStroke = this.takeOver = false;
+    this.lastStroke = stroke;
+    this.grounded = grounded;
+    this.legsBlending = false;
+    this.blends.forEach(({ node, leg, torso, inertia }, i) => {
+      const from = p.shown?.[i];
+      if (from && (newStroke || takeOver || (newStep && leg))) {
+        const gap = 2 * Math.acos(Math.min(1, Math.abs(from.q.dot(node.quaternion)))),
+          own = Math.hypot(...from.v) * dt * 1.5 + 0.04;
+        // 本來就接得上的關節不必過渡，踩地的腳才不會被帶著滑動。
+        if (gap > own || inertia.active) inertia.start(from.q, node.quaternion, from.v);
+      }
+      if (!inertia.active) return;
+      inertia.apply(node.quaternion, dt, leg ? 20 : torso ? 28 : this.armRate || 20);
+      if (leg) this.legsBlending = true;
+      if (node === p.upperBody) node.position.copy(this.upperRest).applyQuaternion(node.quaternion);
+    });
   }
   // 記下這一幀實際顯示的姿勢：飛撲起撲時從這裡淡入、起身時從這裡淡出。
   savePose() {
@@ -1115,6 +1178,15 @@ export class Player {
     this.phase = 0;
     this.target = null;
     this.teamColor = color;
+    this.held = [this.arms[1], this.arms[1].userData.elbow, this.racket];
+    this.hitChain = [this.chest, this.upperBody, ...this.held];
+    this.shownJoints = [
+      ...this.hitChain,
+      this.head,
+      this.arms[0],
+      this.arms[0].userData.elbow,
+      ...this.legs.flatMap(l => [l.hip, l.knee, l.shoe, l.toe]),
+    ];
     this.recordedBones = [
       this.model,
       this.pelvisRig,
@@ -1171,8 +1243,22 @@ export class Player {
     }
   }
   reset(z, x = 0) {
+    // 發球前會把球員排回站位；本來就站在那裡的人從畫面上的姿勢接過去，不跳回待機姿勢。
+    const at = this.root.position,
+      stay =
+        this.shown &&
+        !this.stroke &&
+        !this.motion?.tail &&
+        !this.dive &&
+        !this.jump &&
+        !this.pounce &&
+        Math.hypot(at.x - x, at.z - z) < 0.25,
+      shown = stay ? this.shown.map(({ q }) => ({ q: q.clone(), v: [0, 0, 0] })) : null;
     this.motion?.reset();
     this.whip = null;
+    this.shown = this.armSolution = this.follow = this.aimed = this.clearance = null;
+    this.blendStroke = false;
+    this.rise = 0;
     this.visualYaw = this.side < 0 ? Math.PI : 0;
     this.servePrep = null;
     this.prepBlend = 0;
@@ -1197,6 +1283,11 @@ export class Player {
     this.contactTarget = null;
     this.footAnchors = [null, null];
     this.pose(0);
+    if (shown && this.motion) {
+      this.shown = shown;
+      this.armPrev = this.held.map(j => shown[this.shownJoints.indexOf(j)].q.clone());
+      this.motion.takeOver = true;
+    }
   }
   // 低而前方、或需大幅伸展的球以弓箭步上前（持拍腳在前）。
   lowFront(point) {
@@ -1281,54 +1372,289 @@ export class Player {
       (point.y < 0.75 && Math.hypot(delta.x, delta.z) < 0.64 && forward > -0.25)
     );
   }
-  // 兩節手臂 IK：接觸瞬間拍面中心與羽球位置對齊（在有效伸展範圍內）。
-  alignContact(point) {
+  /** 頭、雙腿、非持拍手與地板換到上半身座標，給 IK 與防穿模用（軀幹本身就在這個座標裡）。 */
+  bodyShape() {
     this.root.updateMatrixWorld(true);
-    const arm = this.arms[1],
-      elbow = arm.userData.elbow;
-    const local = this.upperBody.worldToLocal(point.clone()),
-      origin = arm.position.clone(),
-      axis = local.clone().sub(origin);
-    const a = elbow.position.length(),
-      b = Math.hypot(0.17, 0.12),
-      reach = Math.max(axis.length(), 1e-6),
-      racketLen = 0.54;
-    if (reach < 0.08 && (this.pounce > 0 || this.jump > 0 || this.dive)) return;
-    if (reach <= 1e-6) axis.set(0, 0, -1);
-    else axis.multiplyScalar(1 / reach);
-    // 以屈肘 12 至 145 度的可達距離解腕部位置，保留擊球時的屈肘餘量。
-    const armSpan = degrees => Math.sqrt(a * a + b * b + 2 * a * b * Math.cos(T.MathUtils.degToRad(degrees)));
-    const wristDist = T.MathUtils.clamp(Math.max(Math.abs(reach - racketLen), 0.26), armSpan(145), armSpan(12));
-    const bend = v(this.backhand ? -0.5 : 0.5, -1, 0.25);
-    bend.addScaledVector(axis, -bend.dot(axis)).normalize();
-    if (bend.lengthSq() < 0.001) bend.set(1, 0, 0);
-    const cos = T.MathUtils.clamp(
-      (reach * reach + wristDist * wristDist - racketLen * racketLen) / (2 * reach * wristDist),
-      -1,
-      1,
-    );
-    const wristAxis = axis
-      .clone()
-      .multiplyScalar(cos)
-      .addScaledVector(bend, Math.sqrt(1 - cos * cos));
-    const wrist = origin.clone().addScaledVector(wristAxis, wristDist);
-    bend.addScaledVector(wristAxis, -bend.dot(wristAxis)).normalize();
-    if (bend.lengthSq() < 0.001) bend.set(0, 0, 1).addScaledVector(wristAxis, -wristAxis.z).normalize();
-    const along = (a * a + wristDist * wristDist - b * b) / (2 * wristDist),
-      height = Math.sqrt(Math.max(0, a * a - along * along));
-    const e = origin.clone().addScaledVector(wristAxis, along).addScaledVector(bend, height);
-    // 只補「把骨頭轉向目標」的最小旋轉，保留動畫原有的扭轉；否則 IK 姿勢與動畫可能差近 180°，混合時會單幀翻轉。
+    const m = this.upperBody.matrixWorld.elements,
+      inverse = _bodyInverse.copy(this.upperBody.matrixWorld).invert(),
+      at = node => _ws.setFromMatrixPosition(node.matrixWorld).applyMatrix4(inverse).toArray(),
+      [off, offElbow] = [this.arms[0], this.arms[0].userData.elbow],
+      offHand = offElbow
+        .localToWorld(_ws.set(0, -0.17, -0.12))
+        .applyMatrix4(inverse)
+        .toArray();
+    return {
+      head: [...at(this.head), 0.173],
+      capsules: [
+        ...this.legs.flatMap(({ hip, knee, shoe }) => {
+          const k = at(knee);
+          return [
+            [at(hip), k, 0.095],
+            [k, at(shoe), 0.06],
+          ];
+        }),
+        [at(off), at(offElbow), 0.06],
+        [at(offElbow), offHand, 0.045],
+      ],
+      floor: [m[1], m[5], m[9], m[13]],
+      tilt: [this.heldLift ?? this.motion?.liftAngle() ?? 0, this.arms[1].position.y, this.arms[1].position.z],
+    };
+  }
+  /** 這一拍的參考手勢：實拍片段在擊球那一格的上臂、前臂、手（沒有實拍時用目前姿勢）。 */
+  contactPose(current) {
+    const sample = !this.dive && this.motion?.strokeSample;
+    if (!sample?.marker) return current;
+    return (sample.contactPose ??= ['RArm', 'RElbow', 'RHand'].map(name => {
+      const q = new T.Quaternion().fromArray(
+        sample.tracks.find(t => t.name === name).curve.evaluate(sample.marker.contactFrame / sample.marker.fps),
+      );
+      return name === 'RHand' ? q.multiply(this.motion.grip) : q;
+    }));
+  }
+  /** 手勢（上臂、前臂、手的旋轉）換成三段骨頭的方向。 */
+  armDirections([arm, elbow, racket]) {
+    const fore = _wq.copy(arm).multiply(elbow);
+    return {
+      u: _wa.copy(UPPER_ARM).applyQuaternion(arm).toArray(),
+      f: _wa.copy(FOREARM).applyQuaternion(fore).toArray(),
+      r: _wa.copy(SHAFT).applyQuaternion(fore.multiply(racket)).toArray(),
+    };
+  }
+  /** 拍面中心對準 point 的手臂解答（上半身座標）。 */
+  solveFor(point, ref, prev, hold) {
+    const body = this.bodyShape();
+    return solveArm({
+      shoulder: this.arms[1].position.toArray(),
+      target: this.upperBody.worldToLocal(_wa.copy(point)).toArray(),
+      ref: this.armDirections(ref),
+      prev,
+      hold,
+      body,
+    });
+  }
+  /** 從 from 的手勢出發，只補「把骨頭轉向解答」的最小旋轉，保留動畫原有的扭轉。 */
+  aimArm([arm, elbow, racket], { u, f, r }) {
     const aim = (q, rest, want) =>
-      q.premultiply(_qt.setFromUnitVectors(rest.clone().applyQuaternion(q).normalize(), want));
-    aim(arm.quaternion, elbow.position.clone().normalize(), e.clone().sub(origin).normalize());
-    const fore = wrist.clone().sub(e).normalize().applyQuaternion(arm.quaternion.clone().invert());
-    aim(elbow.quaternion, v(0, -0.17, -0.12).normalize(), fore);
-    const dir = local
-      .clone()
-      .sub(wrist)
-      .normalize()
-      .applyQuaternion(elbow.quaternion.clone().invert().multiply(arm.quaternion.clone().invert()));
-    aim(this.racket.quaternion, v(0, 1, 0), dir.normalize());
+      q.clone().premultiply(_qt.setFromUnitVectors(_wa.copy(rest).applyQuaternion(q), want));
+    const a = aim(arm, UPPER_ARM, _wl.fromArray(u)),
+      e = aim(elbow, FOREARM, _wl.fromArray(f).applyQuaternion(_wq.copy(a).invert())),
+      h = aim(racket, SHAFT, _wl.fromArray(r).applyQuaternion(_wq.copy(a).multiply(e).invert()));
+    return [a, e, h];
+  }
+  /**
+   * 手臂迎向球。解答和實拍擊球姿勢的差距，按 warp（0～1）加在目前播到的動作上，
+   * 所以拍子後掉、往上甩的軌跡都保留；direct 為 1 時拍面中心正好在球上。
+   */
+  reachFor(point, warp, direct) {
+    const from = this.held.map(j => j.quaternion.clone()),
+      ref = this.contactPose(from),
+      s = (this.armSolution = this.solveFor(point, ref, this.armSolution));
+    const solved = this.aimArm(ref, s),
+      exact = direct > 0 ? this.aimArm(from, s) : null;
+    this.held.forEach(({ quaternion: q }, i) => {
+      rotateBy(
+        q,
+        rotationBetween(solved[i], ref[i]).map(x => x * warp),
+      );
+      if (exact) q.slerp(exact[i], direct);
+    });
+  }
+  /**
+   * 球太近或太遠時，由胸口前傾、後仰或轉身分擔，不硬折手腕；
+   * 球貼著臉或胸口時（拍框半徑約 15 cm 放不下），身體往另一側讓開。合計最多約 20 度。
+   */
+  leanFor(point, amount) {
+    const body = this.bodyShape(),
+      pivot = this.chest.position.toArray(),
+      shoulder = this.pelvisRig.worldToLocal(this.arms[1].getWorldPosition(_wa)).toArray(),
+      target = this.pelvisRig.worldToLocal(_wa.copy(point)).toArray(),
+      lever = shoulder.map((x, i) => x - pivot[i]),
+      out = { n: null };
+    let turn = leanToward(lever, shoulder, target);
+    const near = depthAt(
+      this.upperBody.worldToLocal(_wa.copy(point)).toArray(),
+      { head: body.head, tilt: body.tilt },
+      0.16,
+      out,
+    );
+    if (near) {
+      const away = _wa
+        .fromArray(out.n)
+        .applyQuaternion(this.upperBody.quaternion)
+        .applyQuaternion(this.chest.quaternion)
+        .negate();
+      turn = nudge(pivot, target, away.toArray(), near, 0.35).map((x, i) => x + turn[i]);
+    }
+    const size = Math.hypot(...turn),
+      scale = amount * Math.min(1, 0.35 / Math.max(size, 1e-6));
+    rotateBy(
+      this.chest.quaternion,
+      turn.map(x => x * scale),
+    );
+  }
+  /** 站著打頭頂高球、伸直手臂還差一點時墊高身體（最多 10 cm），擊球後落回。 */
+  riseFor(point, dt) {
+    let goal = 0;
+    if (point && point.y > 1.9 && !this.jump && !this.pounce) {
+      const far = this.arms[1].getWorldPosition(_wa).distanceTo(point);
+      goal = T.MathUtils.clamp(far - 0.95, 0, 0.1);
+    }
+    this.rise = (this.rise || 0) + (goal - (this.rise || 0)) * (1 - Math.exp(-dt * (goal ? 40 : 12)));
+    if (this.rise > 0.001) this.pelvisRig.position.y += this.rise;
+  }
+  /** 引拍到擊球：軀幹與手臂迎向球，並記下和原動作的差距，擊球後從這裡平滑放掉。 */
+  aimAtBall(point, dt, warp, direct) {
+    const base = this.hitChain.map(j => j.quaternion.clone());
+    this.leanFor(point, Math.max(warp, direct));
+    this.reachFor(point, warp, direct);
+    const pose = this.hitChain.map(j => j.quaternion.clone()),
+      last = this.aimed,
+      rate = (now, before) => rotationBetween(now, before).map(x => x / dt);
+    this.aimed = {
+      base,
+      pose,
+      speed: dt > 0 ? last && pose.map((q, i) => rate(q, last.pose[i])) : last?.speed,
+      baseSpeed: dt > 0 ? last && base.map((q, i) => rate(q, last.base[i])) : last?.baseSpeed,
+    };
+    this.follow = null;
+  }
+  /** 擊球後：不再追著擊球點，從擊球姿勢與手的速度慣性過渡回實拍的隨揮。 */
+  followSwing(dt) {
+    const A = this.aimed;
+    if (A) {
+      this.follow = this.hitChain.map((_, i) => {
+        const inertia = new Inertia();
+        inertia.start(A.pose[i], A.base[i], A.speed?.[i], A.baseSpeed?.[i] || [0, 0, 0], 10);
+        return inertia;
+      });
+      this.aimed = null;
+    }
+    if (!this.follow) return;
+    this.follow.forEach((inertia, i) => {
+      const joint = this.hitChain[i];
+      if (!inertia.active) return;
+      inertia.apply(joint.quaternion, dt, 15);
+      if (joint === this.upperBody && this.motion)
+        joint.position.copy(this.motion.upperRest).applyQuaternion(joint.quaternion);
+    });
+    if (!this.follow.some(i => i.active)) this.follow = null;
+  }
+  /**
+   * 球拍、前臂陷進身體或地板時推出來：手腕轉六成、肩膀四成。
+   * 修正量從上一幀接著用、慢慢放掉，球拍會貼著身體外側滑過，不會一下推左、一下推右。
+   * amount 在擊球那一刻是 0，不動到對準的球。
+   */
+  keepClear(dt, amount) {
+    const fix = (this.clearance ??= { hand: [0, 0, 0], arm: [0, 0, 0] });
+    if (!(dt > 0)) return;
+    const [arm, elbow, racket] = this.held,
+      shoulder = arm.position.toArray(),
+      handBase = racket.quaternion.clone(),
+      armBase = arm.quaternion.clone(),
+      last = { hand: fix.hand, arm: fix.arm },
+      fade = Math.exp(-dt * 9);
+    fix.hand = last.hand.map(x => x * fade);
+    fix.arm = last.arm.map(x => x * fade);
+    const place = () => {
+      rotateBy(
+        racket.quaternion.copy(handBase),
+        fix.hand.map(x => x * amount),
+      );
+      rotateBy(
+        arm.quaternion.copy(armBase),
+        fix.arm.map(x => x * amount),
+      );
+    };
+    // 甩腕與隨揮加起來可能把球拍折回前臂：手腕最多彎 120 度。
+    const shaft = _wa.copy(SHAFT).applyQuaternion(handBase),
+      folded = shaft.angleTo(FOREARM) - MAX_WRIST;
+    if (folded > 0 && amount > 0) {
+      const axis = _wl.copy(shaft).cross(FOREARM).normalize();
+      rotateBy(handBase, axis.multiplyScalar(folded * Math.min(1, amount * 4)).toArray());
+    }
+    place();
+    if (amount > 0.02) {
+      const body = this.bodyShape(),
+        out = { n: null };
+      for (let pass = 0; pass < 6; pass++) {
+        const fore = _wq.copy(arm.quaternion).multiply(elbow.quaternion),
+          joint = _wa.copy(elbow.position).applyQuaternion(arm.quaternion).add(arm.position).toArray(),
+          wrist = _wa.copy(racket.position).applyQuaternion(fore).add(_ws.fromArray(joint)).toArray(),
+          hand = _wp.copy(fore).multiply(racket.quaternion);
+        let worst = 0.002,
+          at = null,
+          normal = null,
+          onRacket = false;
+        const check = (p, pad, isRacket) => {
+          const d = depthAt(p, body, pad, out);
+          if (d > worst) [worst, at, normal, onRacket] = [d, p, out.n, isRacket];
+        };
+        for (const q of RACKET_POINTS)
+          check(_wl.copy(q).applyQuaternion(hand).add(_ws.fromArray(wrist)).toArray(), 0.015, true);
+        for (const t of [0, 0.5, 1])
+          check(
+            joint.map((x, i) => x + (wrist[i] - x) * t),
+            t ? 0.025 : 0,
+            false,
+          );
+        if (!at) break;
+        // 手腕已經彎到底，就全部由肩膀讓開。
+        const share =
+          !onRacket || _wa.copy(SHAFT).applyQuaternion(racket.quaternion).angleTo(FOREARM) > MAX_WRIST ? 0 : 0.6;
+        const add = (to, x) => x.forEach((k, i) => (to[i] += k));
+        if (share)
+          add(
+            fix.hand,
+            _wl
+              .fromArray(nudge(wrist, at, normal, worst * share))
+              .applyQuaternion(fore.invert())
+              .toArray(),
+          );
+        add(fix.arm, nudge(shoulder, at, normal, worst * (1 - share)));
+        // 每秒最多修正 22 弧度，突然撞上時也不會一格彈開。
+        for (const k of ['hand', 'arm']) {
+          const d = fix[k].map((x, i) => x - last[k][i]),
+            n = Math.hypot(...d),
+            max = 22 * dt;
+          if (n > max) fix[k] = d.map((x, i) => last[k][i] + (x * max) / n);
+        }
+        place();
+      }
+    }
+    if (Math.hypot(...fix.hand, ...fix.arm) < 1e-3) this.clearance = null;
+  }
+  /**
+   * 飛撲：球靠近時手臂一直指向球，直到碰到球為止。身體在畫面上最多多滑 30 cm 去搆，
+   * 碰到球後滑回來；實際位置（root）與擊球判定都不變。
+   */
+  diveForBall(dt, impacting) {
+    const D = this.dive,
+      ball = this.watch?.visible ? this.watch.position : null;
+    D.shift ??= v();
+    D.reach ??= 0;
+    this.model.position.x = D.shift.x;
+    this.model.position.z = D.shift.z;
+    this.root.updateMatrixWorld(true);
+    const shoulder = this.arms[1].getWorldPosition(_lk),
+      near = p => p && p.distanceTo(shoulder) < 1.9,
+      target = impacting || !near(ball) ? this.stroke > 0 && this.contactTarget : ball;
+    const want = !D.hit && D.t < 0.66 && near(target) ? 1 : 0;
+    if (dt > 0) {
+      const goal = _ws.set(0, 0, 0);
+      if (want) {
+        const gap = goal.copy(target).sub(shoulder).add(D.shift),
+          far = gap.length();
+        gap.setY(0).setLength(T.MathUtils.clamp(far - 0.95, 0, 0.3));
+      }
+      D.shift.lerp(goal, 1 - Math.exp(-dt * (want ? 22 : 7)));
+      if (D.t > 1.1) D.shift.multiplyScalar(Math.exp(-dt * 20));
+      D.reach += (want - D.reach) * (1 - Math.exp(-dt * 24));
+    }
+    if (impacting) {
+      this.aimAtBall(target, 0, 1, 0);
+      D.hit = true;
+    } else if (!D.hit && target && D.reach > 0.01) this.aimAtBall(target, dt, D.reach, 0);
+    else this.followSwing(dt);
   }
   // 接觸瞬間：揮拍停在接觸相位，IK 權重為 1，拍面中心對準羽球。
   impact(kind, point, hand = null) {
@@ -1337,26 +1663,32 @@ export class Player {
     this.flashAt = performance.now();
     if (kind === 'kill' && !(this.pounce > 0) && !this.dive) this.startPounce(point, 'kill');
     if (kind === 'save' && !this.dive) this.startDive(point);
-    const joints = [this.arms[1], this.arms[1].userData.elbow, this.racket];
-    const before = this.pounce > 0 || this.dive || this.jump > 0 ? null : joints.map(j => j.quaternion.clone());
+    const joints = this.held;
+    const before = this.dive ? null : joints.map(j => j.quaternion.clone());
     const torsoBefore = before && this.chest.quaternion.clone();
     const upperBefore = before && this.upperBody.quaternion.clone();
     // 已經在揮同一種球、擊球點高度差不多：沿用揮拍開始時選的片段，不在擊球瞬間換片段。
     const age = this.stroke > 0 ? this.swingAge : null,
       keep =
         age != null && this.shot === kind && Math.abs(point.y - this.strokeHeight) < 0.35
-          ? [this.strokeHeight, this.strokeZ]
+          ? [this.strokeHeight, this.strokeZ, hand ?? this.strokeBackhand]
           : null;
-    const whip = this.stroke > 0 ? this.whip : null;
+    const whip = this.stroke > 0 ? this.whip : null,
+      { blendStroke, armSolution, aimed } = this;
     this.swing(kind, point);
-    if (hand !== null) this.backhand = hand;
+    // 接續同一次揮拍：不重新起揮，手臂解答從上一幀接著找。
+    if (age != null) Object.assign(this, { blendStroke, armSolution, aimed });
+    if (hand !== null) this.backhand = this.strokeBackhand = hand;
     if (age != null) this.swingAge = age;
-    if (keep) [this.strokeHeight, this.strokeZ] = keep;
+    if (keep) [this.strokeHeight, this.strokeZ, this.strokeBackhand] = keep;
     if (whip && this.whip) Object.assign(this.whip, { age: whip.age, lead: whip.lead });
     if (this.whip) this.whip.t = 0;
     this.stroke = this.strokeDur * (1 - CONTACT_AT);
     this.contactTarget = point.clone();
+    this.impacting = true;
+    this.heldLift = liftAngle;
     this.pose(0, false);
+    this.impacting = false;
     if (
       before &&
       joints.some((j, i) => j.quaternion.angleTo(before[i]) >= 0.6) &&
@@ -1370,15 +1702,14 @@ export class Player {
       this.chest.quaternion.copy(torsoBefore);
       this.upperBody.quaternion.copy(upperBefore);
       this.upperBody.position.copy(origin).applyQuaternion(upper.clone().invert()).applyQuaternion(upperBefore);
-      if (this.smoothContact(joints, before, point)) {
-        this.contactOffsets.push({ joint: this.chest, offset: torso.invert().multiply(torsoBefore) });
-        this.contactOffsets.push({ joint: this.upperBody, offset: upper.invert().multiply(upperBefore) });
-      } else {
+      if (!this.smoothContact(joints, before, point)) {
         this.chest.quaternion.copy(torso);
         this.upperBody.quaternion.copy(upper);
         this.upperBody.position.copy(origin);
       }
     }
+    this.struck = true;
+    this.heldLift = null;
     this.motion?.correctLiftTorso(liftAngle);
   }
   smoothContact(joints, before, point) {
@@ -1388,6 +1719,13 @@ export class Player {
       tip = v(),
       toward = v(),
       correction = new T.Quaternion();
+    // 先找離目前手勢最近、仍符合關節限制又不穿模的姿勢。
+    const near = this.aimArm(before, this.solveFor(point, solved, this.armDirections(before), 6));
+    if (near.every((q, i) => q.angleTo(before[i]) < 0.595)) {
+      joints.forEach((j, i) => j.quaternion.copy(near[i]));
+      if (this.racket.localToWorld(tip.set(0, 0.54, 0)).distanceTo(point) < 0.115) return true;
+      joints.forEach((j, i) => j.quaternion.copy(solved[i]));
+    }
     const limit = (joint, i) => {
       const angle = before[i].angleTo(joint.quaternion);
       if (angle > 0.595) joint.quaternion.slerp(before[i], 1 - 0.595 / angle);
@@ -1403,13 +1741,7 @@ export class Player {
         joint.quaternion.multiply(correction);
         limit(joint, i);
       }
-      if (this.racket.localToWorld(tip.set(0, 0.54, 0)).distanceTo(point) < 0.115) {
-        this.contactOffsets = joints.map((joint, i) => ({
-          joint,
-          offset: solved[i].invert().multiply(joint.quaternion),
-        }));
-        return true;
-      }
+      if (this.racket.localToWorld(tip.set(0, 0.54, 0)).distanceTo(point) < 0.115) return true;
     }
     joints.forEach((j, i) => j.quaternion.copy(solved[i]));
     return false;
@@ -1465,10 +1797,10 @@ export class Player {
     }
   }
   swing(kind = 'clear', contact = null) {
-    this.contactOffsets = null;
+    this.blendStroke = true;
+    this.armSolution = this.aimed = this.follow = null;
     this.strokeHeight = contact?.y ?? 1.7;
     this.strokeZ = contact?.z ?? this.root.position.z;
-    this.fromServe = !!this.servePrep;
     this.servePrep = null;
     this.prepBlend = 0;
     if (contact) {
@@ -1487,6 +1819,7 @@ export class Player {
       this.backhand = false;
       this.contactTarget = null;
     }
+    this.strokeBackhand = this.backhand;
     this.shot = kind === true ? 'drop' : kind === false ? 'clear' : kind;
     this.strokeDur = STROKE_TIME[this.shot] || 0.36;
     {
@@ -1511,6 +1844,13 @@ export class Player {
   }
   pose(dt, display = true) {
     this.motion?.restoreLiftFrame();
+    // 擊球那一格最後顯示的姿勢（含拍面轉向出球方向）是隨揮的起點。
+    if (this.struck && dt > 0) {
+      this.struck = false;
+      if (this.aimed) this.aimed.pose = this.hitChain.map(j => j.quaternion.clone());
+    }
+    this.model.position.x = this.model.position.z = 0;
+    if (!this.motion) this.pelvisRig.position.y = 0;
     if (this.motion) this.head.quaternion.identity();
     const speed = this.vel.length(),
       weight = Math.min(1, speed / 3.5),
@@ -1763,41 +2103,35 @@ export class Player {
       this.motion.sample(dt);
       this.motion.posed = true;
     }
-    // 揮拍過程逐步混入 IK：引拍時權重由 0 升到接觸時的 1，隨揮再放掉；拍面連續地迎向球，不會在接觸幀瞬移。
-    if (this.contactTarget && this.stroke > 0) {
-      // IK 只在揮拍後段介入（前揮：最後 45%），前段讓實拍的拍子後掉照常播出，否則拍子會一路被拉著指向頭上的球。
+    // 地板保護：揮拍、弓箭步、隨揮的實拍腿可能讓腳踩進地板，整個人往上抬回地面。
+    if (
+      this.motion &&
+      !this.dive &&
+      (this.stroke > 0 || this.lunge > 0 || this.motion.tail || this.motion.fade || this.motion.legsBlending)
+    ) {
+      let low = Infinity;
+      for (const { shoe } of this.legs) low = Math.min(low, shoe.getWorldPosition(_lk).y);
+      if (low < 0.06) this.pelvisRig.position.y += 0.06 - low;
+    }
+    // 引拍到擊球逐步迎向球，擊球後慣性過渡回隨揮；拍面不會在擊球那一格瞬移。
+    const impacting = this.impacting && this.contactTarget;
+    if (this.dive) this.diveForBall(dt, impacting);
+    else {
       const progress = 1 - this.stroke / dur,
         p0 = this.strokeP0 || 0,
-        u = (progress - p0) / Math.max(0.01, CONTACT_AT - p0),
-        w =
-          progress < CONTACT_AT
-            ? T.MathUtils.smoothstep(u, p0 > 0 ? 0.55 : 0.28, 1)
-            : 1 - T.MathUtils.smoothstep(progress, CONTACT_AT, 0.72);
-      if (w > 0.001) {
-        const arm = this.arms[1],
-          elbow = arm.userData.elbow;
-        _qa.copy(arm.quaternion);
-        _qe.copy(elbow.quaternion);
-        _qr.copy(this.racket.quaternion);
-        this.alignContact(this.contactTarget);
-        const ia = arm.quaternion.clone(),
-          ie = elbow.quaternion.clone(),
-          ir = this.racket.quaternion.clone();
-        arm.quaternion.copy(_qa).slerp(ia, w);
-        elbow.quaternion.copy(_qe).slerp(ie, w);
-        this.racket.quaternion.copy(_qr).slerp(ir, w);
-      }
-    } else if (!this.stroke) this.contactTarget = null;
-    if (this.contactOffsets) {
-      const age = dur * (1 - CONTACT_AT) - this.stroke;
-      if (age >= 0.06 || !this.stroke || this.jump || this.pounce || this.dive) this.contactOffsets = null;
-      else if (age >= 0)
-        for (const { joint, offset } of this.contactOffsets) {
-          joint.quaternion.multiply(_qr.identity().slerp(offset, 1 - T.MathUtils.smoothstep(age, 0, 0.06)));
-          if (joint === this.upperBody)
-            this.upperBody.position.copy(this.motion.upperRest).applyQuaternion(joint.quaternion);
-        }
+        u = (progress - p0) / Math.max(0.01, CONTACT_AT - p0);
+      const aiming = this.contactTarget && this.stroke > 0 && (impacting || progress <= CONTACT_AT + 1e-6);
+      this.riseFor(aiming ? this.contactTarget : null, dt);
+      if (aiming)
+        this.aimAtBall(
+          this.contactTarget,
+          dt,
+          impacting ? 1 : T.MathUtils.smoothstep(u, 0, 1),
+          impacting ? 1 : T.MathUtils.smoothstep(u, 0.45, 1),
+        );
+      else this.followSwing(dt);
     }
+    if (!this.stroke) this.contactTarget = null;
     // 甩腕：揮拍期間時間跟揮拍相位同步，揮完後繼續計時到淡出。
     if (this.whip) {
       const W = this.whip;
@@ -1807,9 +2141,19 @@ export class Player {
       if (W.t > 0.3 || (this.dive && W.spec !== WHIP.save)) this.whip = null;
       else this.applyWhip();
     }
+    if (
+      this.dive ||
+      this.stroke > 0 ||
+      this.whip ||
+      this.follow ||
+      this.clearance ||
+      this.prepW > 0.05 ||
+      this.motion?.tail
+    )
+      this.keepClear(dt, this.whip && !this.dive ? T.MathUtils.smoothstep(Math.abs(this.whip.t), 0, 0.04) : 1);
     // 安全網：持拍手每幀轉動上限約 72 rad/s（接近頂尖選手前臂旋內速度）。IK 目標與動畫方向接近相反時，
     // 最短旋轉會在兩側之間跳換，造成單幀翻轉；限速後只會平滑追上，正常揮拍不會碰到這個上限。
-    const held = [this.arms[1], this.arms[1].userData.elbow, this.racket];
+    const held = this.held;
     if (!this.armPrev || !(dt > 0)) this.armPrev = held.map(j => j.quaternion.clone());
     else
       held.forEach((joint, i) => {
@@ -1821,14 +2165,18 @@ export class Player {
       });
     // 實拍腿部接手期間，踩地點跟著顯示的腳走，切回步伐時不會跳。
     if (fw && dt > 0 && (!footFree || this.motion.legMocap > 0.95)) fw.sync();
-    // 地板保護：揮拍、弓箭步、隨揮的實拍腿可能讓腳踩進地板，整個人往上抬回地面。
-    if (this.motion && !this.dive && (this.stroke > 0 || this.lunge > 0 || this.motion.tail || this.motion.fade)) {
-      let low = Infinity;
-      for (const { shoe } of this.legs) low = Math.min(low, shoe.getWorldPosition(_lk).y);
-      if (low < 0.06) this.pelvisRig.position.y += 0.06 - low;
-    }
+    this.rememberPose(dt);
     if (this.motion) this.lookAround(dt);
     if (display) this.motion?.correctLiftTorso();
+  }
+  /** 記下畫面上的姿勢與每個關節的角速度：換動作時從這裡接過去。 */
+  rememberPose(dt) {
+    this.shown ??= this.shownJoints.map(j => ({ q: j.quaternion.clone(), v: [0, 0, 0] }));
+    this.shown.forEach((s, i) => {
+      const q = this.shownJoints[i].quaternion;
+      if (dt > 0) s.v = rotationBetween(q, s.q).map(x => x / dt);
+      s.q.copy(q);
+    });
   }
   // 眼睛跟著羽球：頭左右最多轉 69°、上下 -34°～+49°，轉速有上限、目標平滑跟隨；揮拍時以實拍動作為主，只保留三成。
   lookAround(dt) {

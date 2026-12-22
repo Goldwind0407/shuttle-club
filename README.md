@@ -49,6 +49,7 @@ public/              網站本體（部署時只上傳這個資料夾）
   src/game/          遊戲程式（原生 ES 模組）
     match.js         比賽流程
     ai.js            電腦的強度、打法、反應、選球、落點
+    armik.js         持拍手 IK、防穿模、動作過渡的數學（不依賴 three.js）
     player.js        球員、動作捕捉、IK
     shuttle.js       擊球與失誤
     replay.js        回放
