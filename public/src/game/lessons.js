@@ -3,7 +3,7 @@
 import * as T from 'three';
 import { clamp, el, storage, v } from './core.js';
 import { hitSound, play } from './sound.js';
-import { coach, noKeys, serveContact, shotLabel, shotNames, trainingPrefs } from './prefs.js';
+import { autoReturn, coach, noKeys, serveContact, shotLabel, shotNames, trainingPrefs } from './prefs.js';
 import { SWING_LEAD } from './player.js';
 
 export const lessons = [
@@ -886,7 +886,7 @@ export class TacticsLesson {
       0,
       kind === 'clear' ? -5.7 : kind === 'smash' ? -4.3 : kind === 'kill' ? -2.9 : -1.45,
     );
-    m.ball.launch(start, to, kind !== 'clear', kind, p, false, null, undefined, el('footworkOnly').checked);
+    m.ball.launch(start, to, kind !== 'clear', kind, p, false, null, undefined, autoReturn());
     p.followThrough(m.ball);
     /* 純跑位時自動回球不加隨機失誤：只評跑位，不因運氣碰網而失敗 */ hitSound(kind, true);
     this.pending = null;
@@ -950,7 +950,7 @@ export class TacticsLesson {
       return;
     }
     if (this.phase === 'feed') {
-      if (el('footworkOnly').checked && !this.pending && m.canPlay(this.required, g.player))
+      if (autoReturn() && !this.pending && m.canPlay(this.required, g.player))
         this.input(this.required === 'kill' ? 'smash' : this.required); // 撲球由殺球鍵觸發
       coach.tick(dt, m.canPlay('clear', g.player));
       if (this.pending) {

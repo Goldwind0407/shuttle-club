@@ -7,6 +7,8 @@ import { single } from './lessons.js';
 import { AI_LEVELS, chooseShot, reaction, shotTarget, wantsJumpSmash } from './ai.js';
 import { CONTACT_AT, Player, SWING_LEAD } from './player.js';
 import {
+  autoReturn,
+  currentStage,
   pickStyle,
   aiLevel,
   coach,
@@ -15,6 +17,7 @@ import {
   serveContact,
   shotLabel,
   shotNames,
+  toast,
   trainingPrefs,
 } from './prefs.js';
 import { Shuttlecock } from './shuttle.js';
@@ -70,8 +73,9 @@ export class BadmintonMatch {
     el('score').textContent = '0 : 0';
     el('match').textContent = '開始' + this.name;
     el('matchInfo').textContent =
-      (this.single ? '你與紅衣對手一對一，使用內側單打邊線。' : '你控制藍衣球員，青衣搭檔自動補位。') +
-      Rules.scoringText(this.target);
+      (this.single
+        ? '你與紅衣對手一對一，使用內側單打邊線。'
+        : '你控制' + (this.game.tour?.outfit || '藍衣球員') + '，青衣搭檔自動補位。') + Rules.scoringText(this.target);
     el('kill').disabled = el('smash').disabled = el('clear').disabled = el('drop').disabled = true;
   }
   formation(server = 0) {
@@ -95,7 +99,7 @@ export class BadmintonMatch {
     );
   }
   get target() {
-    return Number(el('pointsTarget').value) || 21;
+    return currentStage()?.points || Number(el('pointsTarget').value) || 21;
   }
   start() {
     this.style = pickStyle();
@@ -111,6 +115,8 @@ export class BadmintonMatch {
       reaction: [],
       incoming: 0,
       reached: 0,
+      won: {}, // 你直接得分的球種
+      saves: 0,
     };
     this.incomingToMe = false;
     this.react = null;
@@ -156,7 +162,10 @@ export class BadmintonMatch {
     this.incomingToMe = false;
     if (!serve && hitter === this.game.player) {
       coach.hit(this.ball.model.position.y);
-      if (this.stats) this.stats.hits++;
+      if (this.stats) {
+        this.stats.hits++;
+        if (hitter.dive) this.stats.saves++;
+      }
     }
     coach.reset();
     this.pending = null;
@@ -302,6 +311,10 @@ export class BadmintonMatch {
   }
   retry(cp) {
     if (!cp) return;
+    if (currentStage()) {
+      toast('闖關賽進行中不能重打。平行時空的分析可以照看。', 3000);
+      return;
+    }
     const g = this.game,
       r = g.replay;
     r.stop();
@@ -682,12 +695,7 @@ export class BadmintonMatch {
       const P = this.pending;
       this.game.player.contactTarget = P.lead && P.wait > 0 ? this.ballAhead(P.wait) : this.ball.model.position.clone();
     }
-    if (
-      el('footworkOnly').checked &&
-      this.receiving === 0 &&
-      this.receiver === this.game.player &&
-      this.canPlay('clear')
-    ) {
+    if (autoReturn() && this.receiving === 0 && this.receiver === this.game.player && this.canPlay('clear')) {
       this.strike(this.canPlay('kill') ? 'kill' : this.canPlay('smash') ? 'smash' : 'clear');
       return;
     }
@@ -851,6 +859,9 @@ export class BadmintonMatch {
         for (const k of ['receive', 'support', 'choice']) if (tr?.[k] != null) this.stats[k].push(tr[k]);
       }
       this.stats.longest = Math.max(this.stats.longest, this.hits);
+      if (!winner && !fault && this.lastHitter === this.game.player)
+        this.stats.won[this.lastKind] = (this.stats.won[this.lastKind] || 0) + 1;
+      this.game.tour?.check();
       const why = this.game.replay.tacticalResult?.why;
       if (winner === 1 && why?.margin != null && (!this.stats.key || why.margin < this.stats.key.margin))
         this.stats.key = { ...why, at: this.score.join(' : ') };

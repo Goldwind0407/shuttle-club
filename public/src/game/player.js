@@ -1158,6 +1158,13 @@ export class Player {
     this.head.scale.setScalar(1);
     this.drawRevision = -1;
     figure.dress(this.look);
+    figure.equip(this.gear);
+    this.refreshPortrait?.();
+  }
+  /** 換球衣與球拍配色；null＝原本的隊色。簡易球員（模型沒載到）沒有圖案可換。 */
+  equip(gear) {
+    this.gear = gear;
+    this.figure?.equip(gear);
     this.refreshPortrait?.();
   }
   setAppearance(look) {

@@ -1175,6 +1175,101 @@ test('快速開始：第一次玩預設輕鬆、5 分，開始鈕上方可直接
   assert.deepEqual((await state()).set, ['double', '21', 'normal']);
 }));
 
+test('闖關賽：依關卡開打、結算星星與獎品、換球衣，離開後恢復原本設定', { timeout: 90000 }, () => withPage('tour', {}, async page => {
+  const r = await page.eval(async () => {
+    const g = __game, m = g.match, $ = id => document.getElementById(id), out = {}; await g.motionReady; g.renderer.setAnimationLoop(null);
+    const { currentStage, aiStyle, aiLevel } = await import('./src/game/prefs.js');
+    const { STAGES } = await import('./src/game/tour.js');
+    const set = (id, v) => { $(id).value = v; $(id).dispatchEvent(new Event('change')); };
+    set('format', 'double'); set('pointsTarget', '21'); set('aiLevel', 'hard'); $('footworkOnly').checked = true; g.padLabels();
+    const rival = JSON.stringify(g.opponent.look), tiles = () => [...document.querySelectorAll('.tour-map button')], play = (i, score, stats = {}) => {
+      if ($('tourCard').hidden) $('padTour').click(); tiles()[i].click(); $('tourGo').click(); $('coachSkip').click();
+      const now = [m.single, m.target, currentStage() === STAGES[i], g.state]; m.score = score; Object.assign(m.stats, stats); g.state = 'finished'; g.showResult(score[0] > score[1] ? 0 : 1); return now;
+    };
+    $('padTour').click();
+    out.first = [$('tourCard').hidden, tiles().length, tiles().filter(b => b.classList.contains('locked')).length, $('padTour').textContent];
+    tiles()[1].click(); out.locked = [$('tourGo').disabled, $('tourGo').textContent]; $('tourGo').click(); out.still = g.state;
+    // 第 1 關：雙打 5 分、輕鬆。輸了沒有星，第 2 關仍鎖著。
+    out.stage1 = play(0, [3, 5]); out.lose = [$('rcTitle').textContent, $('rcReward').hidden, g.tour.progress[0], $('rcAgain').textContent, currentStage() != null];
+    // 再打一次，贏球、失 2 分：兩顆星，拿到球拍並換上。
+    $('rcAgain').click(); out.again = [g.state, m.score.join()]; m.score = [5, 2]; m.stats.longest = 7; g.state = 'finished'; g.showResult(0);
+    out.win = [$('rcTitle').textContent, g.tour.progress[0], $('rcReward').textContent, document.querySelectorAll('#rcStars i.on').length, $('rcPractice').hidden];
+    $('rcReward').querySelector('button').click(); out.racket = [g.tour.gear.racket, g.player.figure.frame.userData.tones.teamTone.value.getHexString(), g.mate?.figure?.frame];
+    // 下一關：單打，對手外觀不同；挑戰那顆星可以下次再補。
+    $('rcAgain').click(); out.next = [$('tourCard').hidden, g.tour.index]; out.stage2 = play(1, [5, 4], { won: { drop: 1 } });
+    out.style = aiStyle().name; out.rival = JSON.stringify(g.opponent.look) !== rival; out.speed = aiLevel().speed; out.stars2 = g.tour.progress[1];
+    $('rcReward').querySelector('button').click();
+    out.kit = [g.tour.gear.kit, g.player.figure.tones.teamTone.value.getHexString(), $('avatarKit').value];
+    // 挑戰進行中完成會提示；進行中不能重打。
+    play(2, [0, 0]); g.showResult(1); $('rcAgain').click(); $('toast').hidden = true; m.stats.won = { smash: 2 }; g.tour.check(); out.toast = $('toast').hidden ? '' : $('toast').textContent;
+    m.retry({}); out.retry = [$('toast').textContent, g.state];
+    // 結束回到一般比賽：原本的設定、對手都要還原。
+    g.state = 'finished'; g.showResult(1); $('rcMenu').click(); out.table = !$('tourCard').hidden; document.querySelector('.tour-close').click();
+    out.after = [currentStage(), m.single, m.target, $('format').value, $('aiLevel').value, $('footworkOnly').checked, JSON.stringify(g.opponent.look) === rival, g.state, $('padTour').textContent, $('matchInfo').textContent];
+    // 戰術教室的解說叫你「藍衣」，上課時穿回藍色。
+    document.querySelector('[data-tab=lessonPanel]').click(); out.lesson = g.player.figure.tones.teamTone.value.getHexString(); document.querySelector('[data-tab=matchPanel]').click(); out.back = g.player.figure.tones.teamTone.value.getHexString();
+    out.options = [...$('avatarKit').options].map(o => [o.text, o.disabled]);
+    return out;
+  });
+  assert.deepEqual(r.first, [false, 8, 7, '闖關 0/8']);
+  assert.deepEqual(r.locked, [true, '先打贏第 1 關']); assert.equal(r.still, 'free', '沒開放的關卡不能開打');
+  assert.deepEqual(r.stage1, [false, 5, true, 'rally']); assert.deepEqual(r.stage2, [true, 5, true, 'rally']);
+  assert.deepEqual(r.lose, ['第 1 關　社區友誼賽　再試一次', true, 0, '再打一次', true]);
+  assert.deepEqual(r.again, ['rally', '0,0']);
+  assert.deepEqual(r.win, ['第 1 關　社區友誼賽　過關！', 3, '獲得球拍「日出橘」換上', 2, true]);
+  assert.deepEqual(r.racket.slice(0, 2), ['sunrise', 'ff8a2a']);
+  assert.deepEqual(r.next, [false, 1]); assert.equal(r.style, '網前型'); assert.ok(r.rival, '每一關的對手長得不一樣'); assert.equal(r.stars2, 5);
+  assert.deepEqual(r.kit, ['night', '26489c', 'night']);
+  assert.match(r.toast, /挑戰完成/); assert.match(r.retry[0], /不能重打/); assert.equal(r.retry[1], 'rally');
+  assert.equal(r.table, true);
+  assert.deepEqual(r.after.slice(0, 9), [null, false, 21, 'double', 'hard', true, true, 'free', '闖關 2/8']); assert.match(r.after[9], /夜空/);
+  assert.equal(r.back, '26489c'); assert.notEqual(r.lesson, r.back);
+  assert.deepEqual(r.options.map(o => o[1]), [false, false, true, true, true]); assert.match(r.options[4][0], /第 8 關獎品/);
+  // 重新開啟後記得進度與穿著；存檔被改成沒拿到的球衣時退回原本的藍色。
+  await page.goto(server.url + '?debug');
+  assert.deepEqual(await page.eval(async () => { await __game.motionReady; return [__game.tour.progress.join(''), __game.tour.gear.kit, __game.tour.gear.racket, document.getElementById('padTour').textContent]; }), ['35000000', 'night', 'sunrise', '闖關 2/8']);
+  await page.eval(() => localStorage.setItem('shuttle-v8-gear16', JSON.stringify({ kit: 'gold', racket: 'x' })));
+  await page.goto(server.url + '?debug');
+  assert.deepEqual(await page.eval(() => [__game.tour.gear.kit, __game.tour.gear.racket]), ['blue', 'team']);
+}));
+
+test('全螢幕：手機顯示按鈕，切換後收起；不支援的瀏覽器說明做法；電腦不顯示', { timeout: 60000 }, async () => {
+  await withPage('fullscreen', {}, async page => {
+    const r = await page.eval(async () => {
+      const g = __game, $ = id => document.getElementById(id), out = {}, shown = id => $(id).getClientRects().length > 0; g.padLabels();
+      out.home = [shown('padFull'), shown('padTour')];
+      let full = null, asked = 0; Object.defineProperty(document, 'fullscreenEnabled', { configurable: true, get: () => true }); Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => full });
+      document.documentElement.requestFullscreen = async () => { asked++; full = document.documentElement; document.dispatchEvent(new Event('fullscreenchange')); };
+      $('padFull').click(); await new Promise(r => setTimeout(r, 50)); g.padLabels(); out.on = [asked, shown('padFull')];
+      full = null; document.dispatchEvent(new Event('fullscreenchange')); g.padLabels(); out.off = shown('padFull');
+      Object.defineProperty(document, 'fullscreenEnabled', { configurable: true, get: () => false }); $('padFull').click(); out.other = $('toast').textContent;
+      Object.defineProperty(navigator, 'userAgent', { configurable: true, get: () => 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)' }); $('padFull').click(); out.iphone = $('toast').textContent;
+      $('match').click(); $('coachSkip').click(); g.padLabels(); out.rally = [shown('padFull'), shown('padTour')]; return out;
+    });
+    assert.deepEqual(r.home, [true, true]); assert.deepEqual(r.on, [1, false]); assert.equal(r.off, true);
+    assert.match(r.other, /Chrome/); assert.match(r.iphone, /Safari.*加入主畫面/); assert.deepEqual(r.rally, [false, false], '比賽中不佔位置');
+  });
+  await withPage('fullscreen-pc', { width: 1366, height: 768, mobile: false }, async page => {
+    await page.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+    await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'pointer', value: 'fine' }, { name: 'hover', value: 'hover' }] });
+    await page.goto(server.url + '?debug');
+    assert.deepEqual(await page.eval(() => ['padFull', 'fullMenu', 'tourOpen'].map(id => document.getElementById(id).getClientRects().length > 0)), [false, false, true]);
+  });
+});
+
+test('精簡設定：常用的直接看到，少用的收在「更多」裡，選擬真時自動展開', { timeout: 60000 }, () => withPage('settings', {}, async page => {
+  const r = await page.eval(async () => {
+    const g = __game, $ = id => document.getElementById(id), out = {}; $('padMenu').click();
+    for (const menu of ['play', 'assist', 'controls']) { document.querySelector(`button[data-menu=${menu}]`).click(); out[menu] = [...document.querySelectorAll('aside select, aside input')].filter(e => e.checkVisibility()).map(e => e.id); }
+    document.querySelector('button[data-menu=play]').click(); $('playMore').open = true; out.more = ['aiStyle', 'serveStyle', 'footworkOnly'].map(id => $(id).checkVisibility());
+    document.querySelector('button[data-menu=assist]').click(); const before = $('assistMore').open; $('assistLevel').value = 'simulation'; $('assistLevel').dispatchEvent(new Event('change')); out.assistMore = [before, $('assistMore').open];
+    return out;
+  });
+  assert.deepEqual(r.play, ['format', 'pointsTarget', 'aiLevel', 'gameSpeed']); assert.deepEqual(r.assist, ['assistLevel']);
+  assert.ok(r.controls.length <= 7 && ['soundVolume', 'quality'].every(id => r.controls.includes(id)), r.controls.join());
+  assert.deepEqual(r.more, [true, true, true]); assert.deepEqual(r.assistMore, [false, true]);
+}));
+
 test('聲音：擊球越重越響，歡呼不蓋過殺球、不破音；音量與開關有作用並記住', { timeout: 60000 }, () => withPage('sound', {}, async page => {
   const r = await page.eval(async () => {
     const { createKit, play } = await import('./src/game/sound.js'), R = 24000, $ = id => document.getElementById(id);
@@ -1231,7 +1326,15 @@ test('介面排版：各種螢幕尺寸不重疊、不超出畫面', { timeout: 
         const court = ['.hud', '#liveScore', '.landscape-tools', '#stick', '#padActions', '#aimHud', '#jumpHud', '#guide'];
         const fixed = court.filter(s => s !== '#aimHud' && s !== '#jumpHud'); // 橫屏時這兩顆在 #padActions 裡面
         const inPad = () => $('padActions').contains($('aimHud'));
-        g.renderer.setAnimationLoop(null);
+        g.renderer.setAnimationLoop(null); g.padLabels();
+        // 闖關賽的關卡表：內容最長的一關也要整張放得下、「開打」按得到。
+        const table = innerWidth > innerHeight ? ['#tourCard', '.hud', '#liveScore', '.landscape-tools'] : ['#tourCard', '.hud', '#liveScore'];
+        g.tour.progress = [7, 7, 7, 1, 1, 1, 1, 0];
+        for (let i = 0; i < 8; i++) {
+          g.tour.open(i); check('關卡表', table); const c = $('tourCard').getBoundingClientRect(), go = $('tourGo').getBoundingClientRect();
+          if (c.top < 0 || c.bottom > innerHeight || go.bottom > c.bottom || document.elementFromPoint(go.x + go.width / 2, go.y + go.height / 2) !== $('tourGo')) bad.push(`關卡表：第 ${i + 1} 關放不下`);
+        }
+        $('tourCard').querySelector('.tour-close').click();
         check('首頁', fixed); if (matchMedia('(pointer:coarse)').matches && !shown($('quickSetup'))) bad.push('首頁：看不到快速設定');
         $('match').click(); $('coachSkip').click(); g.padLabels();
         check('發球', inPad() ? fixed : court);

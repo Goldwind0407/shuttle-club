@@ -1,6 +1,6 @@
 // 設定與輔助：球種名稱、難度與輔助、裝置偵測、比賽速度、提示訊息、擊球時機回饋。
 // 由 index.html 拆出；各檔以原生 ES 模組互相匯入，不需建置步驟。
-import { AI_LEVELS, AI_STYLES, PLAYER_STRAIN, tuneLevel } from './ai.js';
+import { AI_LEVELS, AI_STYLES, PLAYER_STRAIN, blendLevel, tuneLevel } from './ai.js';
 import { el, storage, v } from './core.js';
 
 export const shotNames = {
@@ -27,7 +27,7 @@ export const presets = {
   practice: [false, false, true, true, 0.25],
   simulation: [false, false, false, false, 0],
 };
-// 依「難度」決定提早按鍵可保留多久（秒）與可及範圍加長多少（公尺）。擬真＝無輔助。
+// 依「輔助程度」決定提早按鍵可保留多久（秒）與可及範圍加長多少（公尺）。擬真＝無輔助。
 export const HANDICAP = {
   beginner: { buffer: 0.8, reach: 0.25 },
   intermediate: { buffer: 0.5, reach: 0.12 },
@@ -39,18 +39,29 @@ export function handicap() {
     HANDICAP[el('assistLevel').value] || (el('timingAssist').checked ? HANDICAP.intermediate : HANDICAP.simulation)
   );
 }
+// 闖關賽進行中的關卡：賽制、分數、對手都由關卡決定，不動玩家在選單裡的設定。
+let stage = null,
+  stageLevel = null;
+export function setStage(s) {
+  stage = s;
+  stageLevel = s && blendLevel(s.level, s.single);
+}
+export const currentStage = () => stage;
+/** 純跑位（自動回球）；闖關賽要自己打，不套用。 */
+export const autoReturn = () => !stage && el('footworkOnly').checked;
 let styleKey = 'balanced';
 /** 比賽開始時決定這場的打法（「隨機」從四種有特色的打法挑一種）。 */
 export function pickStyle() {
-  const v = el('aiStyle')?.value || 'balanced',
+  const v = stage?.style || el('aiStyle')?.value || 'balanced',
     pool = ['attacker', 'net', 'defender', 'mover'];
   styleKey = v === 'random' ? pool[Math.floor(Math.random() * pool.length)] : AI_STYLES[v] ? v : 'balanced';
   return AI_STYLES[styleKey];
 }
 export const aiStyle = () => AI_STYLES[styleKey];
 /** 對手的實際參數＝選單上的強度＋這場的打法。 */
-export const playerStrain = () => PLAYER_STRAIN[el('aiLevel')?.value] ?? 1;
-export const aiLevel = () => tuneLevel(AI_LEVELS[el('aiLevel')?.value], aiStyle(), el('format')?.value === 'single');
+export const playerStrain = () => stageLevel?.playerStrain ?? PLAYER_STRAIN[el('aiLevel')?.value] ?? 1;
+export const aiLevel = () =>
+  tuneLevel(stageLevel || AI_LEVELS[el('aiLevel')?.value], aiStyle(), !stage && el('format')?.value === 'single');
 // 擊球時機回饋：記下按鍵時間，和球「實際」進入／離開可擊範圍的時間比較，事後告訴玩家早或晚了幾秒。
 // 因為要等球真的到了才知道窗口，揮空的回饋會在球進入範圍（太早）或離開範圍（太晚）時才顯示。
 // 裝置偵測：手機／平板顯示觸控說明，電腦顯示鍵盤說明。開啟時依裝置判斷（主要指標為觸控、瀏覽器回報行動裝置、
@@ -166,7 +177,7 @@ export class TimingCoach {
       lag = this.press - this.first,
       at = '擊球點 ' + height.toFixed(1) + ' m';
     if (lead > 0.15)
-      this.show('warn', '早 ' + TimingCoach.sec(lead), '有打到，是難度輔助幫你等球到才出拍。擬真難度會揮空。');
+      this.show('warn', '早 ' + TimingCoach.sec(lead), '有打到，是輔助幫你等球到才出拍。輔助程度選「擬真」時會揮空。');
     else if (lag > 0.28) this.show('warn', '晚 ' + TimingCoach.sec(lag), at + '，偏低較容易失誤，可以再早一點按。');
     else this.show('ok', '準！', at);
   }
@@ -268,6 +279,8 @@ export function setupTraining(g) {
     el('manualShot').hidden = Number(el('aimStrength').value) === 1;
     el('handChoice').disabled = el('autoHand').checked;
     el('assistHelp').textContent = ASSIST_HELP[el('assistLevel').value] || '';
+    // 擬真與自訂要自己調細項，直接展開。
+    if (['simulation', 'custom'].includes(el('assistLevel').value)) el('assistMore').open = true;
     g.match.refreshAssist();
   };
   el('assistLevel').onchange = () => {

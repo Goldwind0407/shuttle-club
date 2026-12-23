@@ -10,8 +10,20 @@ import { TacticsLesson, single } from './lessons.js';
 import { BadmintonMatch } from './match.js';
 import { Onboarding } from './onboarding.js';
 import { Player, batchPlayer, setupAvatar } from './player.js';
-import { aiLevel, coach, gameSpeed, setupTraining, shotLabel, shotNames, toast, trainingPrefs } from './prefs.js';
+import {
+  aiLevel,
+  autoReturn,
+  coach,
+  gameSpeed,
+  setupTraining,
+  shotLabel,
+  shotNames,
+  toast,
+  trainingPrefs,
+} from './prefs.js';
 import { QuickStart } from './quickstart.js';
+import { TourCard } from './tourcard.js';
+import { setupFullscreen } from './fullscreen.js';
 import { PointReplay } from './replay.js';
 import { _look } from './shuttle.js';
 import { footsteps, play, setupSound } from './sound.js';
@@ -72,6 +84,8 @@ export class SimulatorEngine {
     setupTraining(this);
     this.onboard = new Onboarding(this);
     this.quick = new QuickStart();
+    this.tour = new TourCard(this);
+    setupFullscreen();
     this.setupTacticalReplay();
     el('jumpHud').onclick = () => {
       if (this.state === 'rally' && !this.match.ready && !this.replay.playing) this.player.startJump();
@@ -369,6 +383,7 @@ export class SimulatorEngine {
     el('aimHud').hidden = el('jumpHud').hidden = el('tacticHud').hidden = true;
     this.stick.set(0, 0);
     this.lesson.reset();
+    this.tour?.leave();
     this.match.stop();
     this.notice = 0;
     this.destination = null;
@@ -767,6 +782,8 @@ export class SimulatorEngine {
     if (m.style && m.style.key !== 'balanced')
       el('rcTip').textContent += ' 對付' + m.style.name + '：' + m.style.counter;
     this.renderGrowth();
+    el('rcAgain').onclick = () => el('match').click();
+    this.tour.finish(card);
     card.hidden = false;
   }
   // 依能力開啟對應練習：步法類到六點步法，其他開對應主題的戰術課程。
@@ -907,7 +924,10 @@ export class SimulatorEngine {
         lab = '速度 ' + sp + '×',
         b = el('padSpeed');
       if (b.textContent !== lab) b.textContent = lab;
-      b.hidden = this.tab !== 'matchPanel' || this.replay.playing;
+      // 開賽前這一格讓給「全螢幕」，比賽中才顯示速度。
+      const idle = this.state === 'free' && document.body.classList.contains('can-full');
+      b.hidden = this.tab !== 'matchPanel' || this.replay.playing || idle;
+      el('padFull').hidden = !idle;
       b.classList.toggle('slow', sp < 1);
     }
     el('watchHint').hidden = !el('watch').disabled;
@@ -957,7 +977,7 @@ export class SimulatorEngine {
         this.match.server === 0 &&
         (this.match.single || this.match.serverPlayer === this.player));
     const live = this.state === 'rally' && !this.match.ready;
-    const auto = el('footworkOnly').checked && (live || drill) && !pickServe;
+    const auto = autoReturn() && (live || drill) && !pickServe;
     const controls = pickServe ? 'serve' : auto ? 'footwork' : live || drill ? 'rally' : 'action';
     if (el('padActions').dataset.controls !== controls) el('padActions').dataset.controls = controls;
     const footwork = ['out', 'back', 'done'].includes(this.state)
@@ -987,12 +1007,13 @@ export class SimulatorEngine {
           : live
             ? el('clear')
             : el('match');
-    this.quick.show(
+    const lobby =
       controls === 'action' &&
-        this.tab === 'matchPanel' &&
-        (this.state === 'free' || this.state === 'finished') &&
-        !this.replay.playing,
-    );
+      this.tab === 'matchPanel' &&
+      (this.state === 'free' || this.state === 'finished') &&
+      !this.replay.playing;
+    this.quick.show(lobby);
+    el('padTour').hidden = !lobby;
     const label = pickServe ? '高遠發球' : live || drill ? '揮拍' : action.textContent;
     if (el('padMain').textContent !== label) el('padMain').textContent = label;
     el('padMain').disabled = this.replay.playing || action.disabled;
@@ -1317,6 +1338,7 @@ export class SimulatorEngine {
           if (this.state === 'rally' && !confirm('切換模式將結束本場比賽，確定離開？')) return;
           this.reset();
           this.tab = btn.dataset.tab;
+          this.tour.wear();
           if (this.tab === 'matchPanel') this.previewTeams();
           document.querySelectorAll('[data-tab]').forEach(b => {
             const active = b === btn;
@@ -1353,11 +1375,14 @@ export class SimulatorEngine {
       }
     };
     // 結算卡、比賽速度快速切換、移到選單裡的重置與六點標記、重看操作教學
-    el('rcAgain').onclick = () => el('match').click();
     el('rcReplay').onclick = () => this.replay.play();
     this.renderGrowth();
     el('rcMenu').onclick = () => {
       el('resultCard').hidden = true;
+      if (this.tour.stage) {
+        this.tour.open(this.tour.index);
+        return;
+      }
       if (matchMedia('(pointer:coarse) and (orientation:landscape) and (max-height:640px)').matches)
         this.setMenu?.(true);
       else el('matchPanel').scrollIntoView({ behavior: 'smooth', block: 'start' });

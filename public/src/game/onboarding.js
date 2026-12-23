@@ -29,7 +29,10 @@ export class Onboarding {
     const steps = [
       [
         '① 移動',
-        touch ? '推左下的搖桿移動（藍衣是你）。走一步試試。' : '用 WASD 或方向鍵移動，也可以點地面跑位（藍衣是你）。',
+        (touch ? '推左下的搖桿移動（' : '用 WASD 或方向鍵移動，也可以點地面跑位（') +
+          (g.tour?.outfit || '藍衣球員') +
+          '是你）。' +
+          (touch ? '走一步試試。' : ''),
         touch ? '#stick' : null,
       ],
       [

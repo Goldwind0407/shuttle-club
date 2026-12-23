@@ -145,6 +145,20 @@ export const AI_STYLES = {
   },
 };
 const unit = x => Math.max(0, Math.min(0.97, x));
+/** 兩級強度之間的中間值（闖關賽用）：0＝輕鬆、1＝標準、2＝困難，例如 0.5 介於輕鬆和標準之間。 */
+export function blendLevel(t, single = false) {
+  const names = ['easy', 'normal', 'hard'],
+    i = Math.min(1, Math.max(0, Math.floor(t))),
+    k = Math.min(1, Math.max(0, t - i)),
+    solo = L => (single && L.single ? { ...L, ...L.single } : L),
+    a = solo(AI_LEVELS[names[i]]),
+    b = solo(AI_LEVELS[names[i + 1]]),
+    mix = (x, y) => (Array.isArray(x) ? x.map((v, j) => mix(v, y[j])) : x + (y - x) * k),
+    out = {};
+  for (const key of Object.keys(a)) if (key !== 'single') out[key] = mix(a[key], b[key]);
+  const strain = mix(PLAYER_STRAIN[names[i]], PLAYER_STRAIN[names[i + 1]]);
+  return { ...out, playerStrain: strain };
+}
 /** 強度＋打法（＋單打的放寬）＝實際參數。 */
 export function tuneLevel(level = AI_LEVELS.normal, S = AI_STYLES.balanced, single = false) {
   const L = single && level.single ? { ...level, ...level.single } : level;

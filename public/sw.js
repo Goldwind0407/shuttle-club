@@ -1,7 +1,7 @@
 // 網路優先：連線時取得最新部署，離線或網路 3 秒沒回應時用快取。
 // Cloudflare 會把 /index.html 308 轉址到 /，因此首頁以 './' 為快取鍵，且不保存轉址回應。
 const prefix = 'shuttle-club-' + self.registration.scope + '-';
-const version = '15.1.0'; // 要和 index.html 的 <meta name="version"> 相同（單元測試會檢查）
+const version = '16.0.0'; // 要和 index.html 的 <meta name="version"> 相同（單元測試會檢查）
 const cacheName = prefix + version;
 const PATIENCE = 3000; // 網路超過這個時間沒回應，就先用快取
 const scopeUrl = self.registration.scope;
@@ -32,6 +32,7 @@ const core = [
   'src/game/engine.js',
   'src/game/figure.js',
   'src/game/footwork.js',
+  'src/game/fullscreen.js',
   'src/game/growth.js',
   'src/game/lessons.js',
   'src/game/main.js',
@@ -45,6 +46,8 @@ const core = [
   'src/game/shuttle.js',
   'src/game/sound.js',
   'src/game/tactics.js',
+  'src/game/tour.js',
+  'src/game/tourcard.js',
 ];
 
 // 轉址過的回應不能拿來回應頁面導覽，重新包成一般回應再存。

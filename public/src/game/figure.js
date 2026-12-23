@@ -179,6 +179,11 @@ export class Figure {
       girl: { value: 0 },
     };
     material.onBeforeCompile = dyeKit;
+    this.home = ['teamTone', 'teamDeep', 'teamLight'].map(k => this.tones[k].value.clone());
+    // 球拍用另一份材質：除了隊色可以單獨換，其他都和身體共用。
+    const frame = (this.frame = new T.MeshStandardMaterial({ vertexColors: true }));
+    frame.userData.tones = { ...this.tones, teamTone: { value: team.clone() } };
+    frame.onBeforeCompile = dyeKit;
     const skeleton = new T.Skeleton(
       BONES.map(n => (n === 'Shirt' ? joints.UpperBody : joints[n])),
       BONES.map(n => new T.Matrix4().makeTranslation(rest[n].clone().negate())),
@@ -205,7 +210,7 @@ export class Figure {
     );
     this.hair = new T.Mesh(library.get('hair-crop'), material);
     player.head.add(this.hair);
-    this.racket = new T.Mesh(library.get('racket'), material);
+    this.racket = new T.Mesh(library.get('racket'), frame);
     player.racket.add(this.racket);
     for (const m of [this.body, this.head, this.hair, this.racket]) {
       m.castShadow = true;
@@ -225,6 +230,18 @@ export class Figure {
     this.tones.girl.value = gender === 'female' ? 1 : 0;
     this.number.geometry = library.get('number-' + this.sex);
     this.show();
+  }
+  /** 球衣（kit：tone、deep、light 三色）與球拍（racket：顏色）；沒給就用原本的隊色。 */
+  equip(gear) {
+    const { teamTone, teamDeep, teamLight } = this.tones,
+      kit = gear?.kit;
+    [teamTone, teamDeep, teamLight].forEach((u, i) => {
+      if (kit) u.value.set([kit.tone, kit.deep, kit.light][i]);
+      else u.value.copy(this.home[i]);
+    });
+    const racket = this.frame.userData.tones.teamTone.value;
+    if (gear?.racket) racket.set(gear.racket);
+    else racket.copy(teamTone.value);
   }
   show() {
     const part = name => library.get(name + (this.fine ? '' : '-lo'));

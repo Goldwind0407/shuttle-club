@@ -894,6 +894,158 @@ body.result-open :is(.hud, .scoreline, .guide, #tacticHud, .landscape-tools) {
   visibility: hidden;
 }
 
+/* ── 闖關賽 ───────────────────────────── */
+#tourCard {
+  position: absolute;
+  z-index: 6;
+  top: 50%;
+  left: 50%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  align-content: start;
+  gap: 12px 18px;
+  width: min(760px, 96%);
+  max-height: calc(100% - 16px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 14px 18px;
+  border-radius: 22px;
+  background: #0b2019;
+  box-shadow:
+    0 0 0 1px var(--line-2),
+    0 24px 70px rgb(0 0 0 / 0.6);
+  transform: translate(-50%, -50%);
+  touch-action: pan-y;
+}
+.tour-head {
+  display: flex;
+  grid-column: 1/-1;
+  align-items: center;
+  gap: 14px;
+}
+.tour-total {
+  margin-right: auto;
+  color: var(--muted);
+  font: 600 16px var(--num);
+}
+.tour-close {
+  min-height: 44px;
+}
+.tour-map {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: start;
+  gap: 6px;
+}
+.tour-map button {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0 8px;
+  min-height: 56px;
+  padding: 6px 10px;
+  text-align: left;
+}
+.tour-map b {
+  grid-row: 1/3;
+  min-width: 15px;
+  color: var(--muted);
+  font: 600 24px/1 var(--num);
+  text-align: center;
+}
+.tour-map span {
+  overflow: hidden;
+  font-size: 13.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tour-map em {
+  color: var(--muted);
+  font-size: 12px;
+  font-style: normal;
+  line-height: 1.3;
+}
+.tour-map button.locked {
+  background: transparent;
+  box-shadow: none;
+  color: var(--muted);
+}
+.tour-map button[aria-pressed='true'] {
+  border-color: var(--feather);
+  background: #2b594b;
+  color: var(--text);
+}
+#tourCard i,
+.tour-goals i {
+  color: rgb(226 242 232 / 0.22);
+  font-style: normal;
+}
+#tourCard i.on,
+.tour-goals i.on {
+  color: var(--warn);
+}
+.tour-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tour-facts,
+.tour-prize {
+  color: var(--muted);
+  font-size: 13px;
+}
+.tour-story {
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+.tour-goals {
+  display: grid;
+  gap: 1px;
+  margin: 2px 0;
+  padding: 0;
+  color: #d3ded6;
+  font-size: 13.5px;
+  list-style: none;
+}
+.tour-goals i {
+  margin-right: 7px;
+  font-size: 16px;
+}
+.tour-goals .done {
+  color: var(--text);
+  font-weight: 600;
+}
+#tourGo {
+  min-height: 48px;
+  margin-top: auto;
+}
+body.tour-open :is(.hud, .scoreline, .guide, #tacticHud, .landscape-tools) {
+  visibility: hidden;
+}
+#resultCard.tour :is(.rc-abilities, .rc-key) {
+  display: none;
+}
+#rcStars {
+  margin-bottom: 10px;
+}
+#rcReward {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+  padding: 8px 8px 8px 14px;
+  border-radius: var(--r-m);
+  background: rgb(255 210 122 / 0.14);
+  color: var(--warn);
+  font-size: 14px;
+  font-weight: 600;
+}
+#rcReward button {
+  flex: none;
+  min-height: 44px;
+}
+
 /* ── 回放 ─────────────────────────────── */
 #broadcast {
   position: absolute;
@@ -1151,6 +1303,37 @@ output {
   padding-inline: 5px;
   font-size: 13.5px;
 }
+/* 少用的設定收在這裡，點開才顯示 */
+.more {
+  margin-top: 8px;
+}
+.more > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 46px;
+  color: var(--muted);
+  font-size: 14px;
+  list-style: none;
+  cursor: pointer;
+}
+.more > summary::-webkit-details-marker {
+  display: none;
+}
+.more > summary::after {
+  content: '';
+  width: 12px;
+  height: 8px;
+  background: var(--chevron) no-repeat;
+}
+.more[open] > summary::after {
+  transform: scaleY(-1);
+}
+#tourOpen {
+  width: 100%;
+  min-height: 46px;
+  margin-top: 8px;
+}
 #avatarEditor {
   margin: 12px 0 4px;
   padding: 0 14px;
@@ -1206,6 +1389,12 @@ output {
   padding-left: 10px;
   background-position-x: right 9px;
   font-size: 13px;
+}
+body:not(.can-full) :is(#padFull, #rotateFull, #fullMenu, .menu-buttons:has(> #fullMenu)) {
+  display: none;
+}
+#rotateFull {
+  min-height: 36px;
 }
 .menu-buttons {
   display: flex;
@@ -1446,6 +1635,21 @@ body.left-handed .touchbar {
   flex-direction: row-reverse;
 }
 
+/* 開始鈕左邊的闖關賽 */
+.padActions[data-controls='action']:has(#padTour:not([hidden])) {
+  grid-template-columns: minmax(74px, 1fr) minmax(0, 2fr);
+}
+#padActions #padTour {
+  min-width: 0;
+  padding: 4px 6px;
+  font-size: 14px;
+  white-space: nowrap;
+}
+.padActions[data-controls='action']:has(#padTour:not([hidden])) #padMain {
+  grid-column: 2;
+  min-width: 0;
+  padding-inline: 8px;
+}
 /* 開始鈕上方的快速設定：單雙打、分數、對手強度 */
 #quickSetup {
   display: grid;
@@ -1612,7 +1816,10 @@ body.left-handed .touchbar {
 }
 @media (pointer: coarse) and (orientation: portrait) {
   .rotate-note {
-    display: block;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 36px;
     margin: 0 0 8px;
     color: var(--muted);
     font-size: 13px;
@@ -1620,7 +1827,7 @@ body.left-handed .touchbar {
 }
 /* 直屏的「開始比賽」由球場下方的大按鈕負責，側欄不重複顯示。 */
 @media (pointer: coarse) and (orientation: portrait), (max-width: 800px) and (orientation: portrait) {
-  body:not([data-match-btn='end']) #match {
+  body:not([data-match-btn='end']) :is(#match, #tourOpen) {
     display: none;
   }
 }
@@ -1644,13 +1851,36 @@ body.left-handed .touchbar {
 }
 /* 直屏球場不高，結算卡改成蓋在整個畫面上，才放得下全部內容 */
 @media (max-width: 800px) and (orientation: portrait) {
-  #resultCard {
+  #tourCard {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tour-map {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .tour-map button {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    padding: 8px 2px;
+    text-align: center;
+  }
+  .tour-map b {
+    grid-row: auto;
+    margin-bottom: 3px;
+  }
+  .tour-map span {
+    max-width: 100%;
+    font-size: 12px;
+  }
+  #tourGo {
+    margin-top: 6px;
+  }
+  :is(#tourCard, #resultCard) {
     position: fixed;
     box-shadow:
       0 0 0 1px var(--line-2),
       0 0 0 100vmax rgb(4 16 12 / 0.6);
   }
-  body.result-open .viewport {
+  body:is(.result-open, .tour-open) .viewport {
     z-index: 1;
   }
 }
@@ -1733,6 +1963,9 @@ body.left-handed .touchbar {
   }
   .landscape-tools button:not([hidden]) ~ button {
     box-shadow: -1px 0 var(--line);
+  }
+  #padFull {
+    color: var(--signal);
   }
   #padSpeed.slow {
     color: var(--signal);
@@ -1921,7 +2154,7 @@ body.left-handed .touchbar {
     white-space: normal;
   }
   /* 結算卡上已有「再打一場」 */
-  body.result-open .touchbar {
+  body:is(.result-open, .tour-open) .touchbar {
     visibility: hidden;
   }
 
@@ -2093,8 +2326,9 @@ body.left-handed .touchbar {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     column-gap: 28px;
   }
-  #trainingSettings > :is(h3, p, #manualShot),
-  #controlSettings > :is(h3, .menu-buttons, #controlPreview) {
+  #trainingSettings > :is(h3, p, .more),
+  .more :is(#manualShot, .settings > p),
+  #controlSettings > :is(h3, .menu-buttons, .more) {
     grid-column: 1/-1;
   }
   #manualShot {
@@ -2117,10 +2351,10 @@ body.left-handed .touchbar {
   .menuSection:has(> #match) > h2 {
     display: none;
   }
-  .menuSection:has(> #match) > :is(.settings, .footworkChoice, #avatarEditor[open]) {
+  .menuSection:has(> #match) > :is(.settings, .more, #avatarEditor) {
     grid-column: 1/-1;
   }
-  .menuSection:has(> #match) > #avatarEditor {
+  .menuSection:has(> #match) > :is(#avatarEditor, #tourOpen, .more) {
     margin: 0;
   }
   .avatarFields {
