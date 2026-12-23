@@ -52,6 +52,8 @@ public/              網站本體（部署時只上傳這個資料夾）
     ai.js            電腦的強度、打法、反應、選球、落點
     armik.js         持拍手 IK、防穿模、動作過渡的數學（不依賴 three.js）
     player.js        球員、動作捕捉、IK
+    court.js         球場：地板、場地線、球網、落點與走位標記
+    arena.js         球館：看台、觀眾、裁判、LED 廣告板、計分螢幕、燈架
     figure.js        球員外形：髮型、男女體型、球衣圖案、精細／簡化切換
     shuttle.js       擊球與失誤
     replay.js        回放

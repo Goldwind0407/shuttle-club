@@ -1,6 +1,6 @@
 {
   "name": "shuttle-club",
-  "version": "14.1.0",
+  "version": "15.0.0",
   "private": true,
   "type": "module",
   "description": "羽步球館：單雙打、戰術教室與轉播式回放的 3D 羽球（靜態網站）",

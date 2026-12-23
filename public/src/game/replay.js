@@ -322,7 +322,8 @@ export class PointReplay {
         const p = landing?.pos || ball,
           inner = p.x > 0 ? -1 : 1,
           outer = p.z > 0 ? 1 : -1,
-          place = (side, end) => p.clone().add(v(side * 1.7, 0.62, end * 1.5)),
+          // 鏡頭留在場邊的廣告板和線審以內
+          place = (side, end) => v(clamp(p.x + side * 1.7, -4.7, 4.7), p.y + 0.62, clamp(p.z + end * 1.5, -8.7, 8.7)),
           // 先從底線外往場內拍；被擋住時換另一側，再不行就從場內往外拍。
           spots = [place(inner, outer), place(-inner, outer), place(inner, -outer), place(-inner, -outer)];
         return {

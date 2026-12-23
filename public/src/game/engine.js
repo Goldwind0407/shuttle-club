@@ -34,7 +34,7 @@ export class SimulatorEngine {
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
     host.prepend(this.renderer.domElement);
     this.scene = new T.Scene();
-    this.scene.background = new T.Color(0x233940);
+    this.scene.background = new T.Color(0x05090d);
     this.scene.add(new T.HemisphereLight(0xffffff, 0xc5d8c6, 1.8));
     const sun = new T.DirectionalLight(0xfff7dc, 2);
     sun.position.set(-4, 10, 3);
@@ -109,11 +109,15 @@ export class SimulatorEngine {
     const ball = this.match.ball,
       at = ball.model.position,
       h = Math.max(0, at.y);
-    this.court.updateScore(this.match.score);
     const quality = el('quality').value,
       high = quality === 'high';
-    this.court.crowd.people.visible = quality !== 'eco';
-    this.court.crowd.clock.value = now * 0.001;
+    this.court.update(
+      now,
+      this.visualTime == null ? 0 : clamp((now - this.visualTime) / 1000, 0, 0.1),
+      quality,
+      this.viewCamera(),
+      this.match.score,
+    );
     if (this.visualQuality !== quality) {
       this.visualQuality = quality;
       this.keyLight.castShadow = high;

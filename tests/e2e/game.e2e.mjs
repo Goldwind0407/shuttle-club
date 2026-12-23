@@ -436,11 +436,13 @@ test('撲球：網前高球按殺球鍵會向前撲出並下壓過網', { timeou
 
 test('飛撲：倒地向前滑出約 2 m，之後自己起身', { timeout: 30000 }, () => withPage('dive', {}, async page => {
   const r = await page.eval(async () => {
-    const sleep = ms => new Promise(r => setTimeout(r, ms)), p = __game.player;
-    p.reset(4, -.8); await sleep(200);
+    // 直接推進遊戲時間（最多 4 秒），結果不受電腦快慢影響
+    const g = __game, p = g.player; await g.motionReady; g.renderer.setAnimationLoop(null);
+    const step = () => g.update(1 / 120, 1 / 120, false);
+    p.reset(4, -.8); for (let i = 0; i < 24; i++) step();
     const x0 = p.root.position.x; p.startDive(p.root.position.clone().add(new p.root.position.constructor(2, 0, 0)));
-    let pitch = 0; const t0 = performance.now();
-    while (p.dive && performance.now() - t0 < 4000) { pitch = Math.max(pitch, Math.abs(p.pelvisRig.rotation.x)); await sleep(20); }
+    let pitch = 0;
+    for (let i = 0; p.dive && i < 480; i++) { step(); pitch = Math.max(pitch, Math.abs(p.pelvisRig.rotation.x)); }
     return { pitch, moved: p.root.position.x - x0, stillDiving: !!p.dive };
   });
   assert.ok(r.pitch > 1.0, '身體有前傾倒地：' + r.pitch.toFixed(2) + ' rad');
@@ -998,6 +1000,42 @@ test('啟動失敗：依原因說明（沒有 WebGL、瀏覽器太舊、檔案�
   assert.match((await bootFailure('boot-old', 'old', { inject: `HTMLScriptElement.supports=()=>false;${noGL}` })).text, /iOS 16\.4/);
   await bootFailure('boot-network', 'network', { intercept: (p, res) => p === '/src/rules.js' && (res.destroy(), true) });
 });
+
+test('球館：場地線畫在正確位置、計分螢幕與歡呼、省電精簡、看台不擋鏡頭', { timeout: 60000 }, () => withPage('arena', {}, async page => {
+  const r = await page.eval(async () => {
+    const THREE = await import('three'), { BOARD } = await import('./src/game/arena.js');
+    const g = __game, A = g.court.arena, R = g.renderer, q = document.getElementById('quality'), out = {};
+    await g.motionReady; R.setAnimationLoop(null);
+    const quality = v => { q.value = v; q.dispatchEvent(new Event('change')); };
+    // 正上方往下拍地板，逐點讀顏色：白線要在規則的位置，線旁要是地墊
+    quality('auto'); g.updateCourtVisuals(performance.now()); R.setPixelRatio(1); R.setSize(1000, 1000, false);
+    const cam = new THREE.OrthographicCamera(-7, 7, 7, -7, .1, 30); cam.position.set(0, 10, 0); cam.up.set(0, 0, -1); cam.lookAt(0, 0, 0);
+    const only = new THREE.Scene(), home = g.court.floor.parent; only.add(new THREE.HemisphereLight(0xffffff, 0xffffff, 3), g.court.floor);
+    R.render(only, cam); const gl = R.getContext(), px = new Uint8Array(4);
+    const white = (x, z) => { gl.readPixels(Math.round((x + 7) / 14 * 1000 - .5), Math.round((7 - z) / 14 * 1000 - .5), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); return Math.min(...px.slice(0, 3)) > 150; };
+    const on = [[3.03, 1], [-3.03, -4], [2.57, 3], [-2.57, 5], [1, 1.98], [-1, -1.98], [1.5, 5.94], [-1.5, -5.94], [1, 6.68], [-2, -6.68], [0, 4], [0, -3]];
+    const off = [[3.15, 1], [-2.8, -4], [0, 1], [1, 1.8], [1, 2.2], [1.5, 6.2], [1, 6.85], [.2, 4], [2.4, 3]];
+    out.missing = on.filter(p => !white(...p)); out.extra = off.filter(p => white(...p)); home.add(g.court.floor);
+    // 得分：螢幕重畫、觀眾歡呼；重新開始不歡呼
+    const eye = new THREE.PerspectiveCamera(42, 2, .05, 110), look = (x, y, z) => { eye.position.set(x, y, z); eye.lookAt(0, 0, 0); };
+    let now = performance.now(); const run = n => { for (let i = 0; i < n; i++) A.update(now += 33, .033, q.value, eye); };
+    look(0, 8, 13.8); A.updateScore([3, 4], now); const shot = A.screen.canvas.toDataURL(); A.cheerUntil = -Infinity; run(120); out.calm = A.cheer.value;
+    A.updateScore([4, 4], now); out.redrawn = A.screen.canvas.toDataURL() !== shot; run(30); out.loud = A.cheer.value; run(200); out.after = A.cheer.value;
+    A.updateScore([0, 0], now); run(30); out.reset = A.cheer.value;
+    // 省電只留第一排；高畫質才用細緻的第一排
+    const seen = v => { quality(v); run(1); return A.stands.map(s => [s.front, s.frontSimple, s.rest, s.chairs].map(m => +m.visible).join('')).join(); };
+    out.eco = seen('eco'); out.auto = seen('auto'); out.high = seen('high');
+    // 鏡頭在看台外的低處：那一面看台要藏起來；一般比賽視角四面都在
+    const stands = (...p) => { look(...p); run(1); return A.stands.map(s => +s.group.visible).join(''); };
+    out.sides = [stands(0, 8, 13.8), stands(24, 5, 0), stands(-24, 5, 0), stands(0, 5, -28), stands(0, 5, 28)];
+    out.board = BOARD; return out;
+  });
+  assert.deepEqual(r.missing, [], '這些位置應該有白線'); assert.deepEqual(r.extra, [], '這些位置不該有白線');
+  assert.ok(r.redrawn, '計分螢幕要更新'); assert.ok(r.calm < .02 && r.loud > .8 && r.after < .05 && r.reset < .05, '歡呼：' + JSON.stringify(r));
+  assert.equal(r.eco, Array(4).fill('0100').join()); assert.equal(r.auto, Array(4).fill('0111').join()); assert.equal(r.high, Array(4).fill('1011').join());
+  assert.deepEqual(r.sides, ['1111', '1011', '0111', '1101', '1110']);
+  assert.ok(r.board.side > 3.3 + 2 && r.board.end > 7.2 + 2, '廣告板要在球員活動範圍外');
+}));
 
 test('球員外形：換性別與髮型、省電用簡化模型、半身像會更新，骨架與拍面位置不變', { timeout: 60000 }, () => withPage('figure', {}, async page => {
   const r = await page.eval(async () => {
