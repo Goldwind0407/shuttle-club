@@ -3,6 +3,7 @@
 
 // 對手強度：只影響對手（紅隊），搭檔維持「困難」等級以免拖累玩家。
 // read＝每球額外反應時間的平均（秒，指數分佈，殺球與吊球較難讀）；misread＝判斷錯方向、先往反方向起動的機率。
+// single＝單打時改用的數值：單打沒有搭檔幫忙補位，同樣的對手對新手難得多，所以輕鬆和標準另外放寬，困難不變。
 // strain＝伸展、低點、跑動中擊球時失誤放大多少（1＝標準，見 physics.js 的 shotQuality）。
 export const AI_LEVELS = {
   easy: {
@@ -17,6 +18,7 @@ export const AI_LEVELS = {
     width: [1.4, 0.6],
     assist: -0.9,
     strain: 1.35,
+    single: { speed: 2.6, delay: 0.26, read: 0.18, misread: 0.2, smash: 0.2, drop: 0.35, open: 0.4, width: [0.9, 0.6] },
   },
   normal: {
     speed: 3.2,
@@ -30,6 +32,16 @@ export const AI_LEVELS = {
     width: [1.65, 0.75],
     assist: -0.3,
     strain: 1,
+    single: {
+      speed: 3.05,
+      delay: 0.16,
+      read: 0.1,
+      misread: 0.1,
+      smash: 0.42,
+      drop: 0.5,
+      open: 0.58,
+      width: [1.35, 0.7],
+    },
   },
   hard: {
     speed: 3.4,
@@ -133,8 +145,9 @@ export const AI_STYLES = {
   },
 };
 const unit = x => Math.max(0, Math.min(0.97, x));
-/** 強度＋打法＝實際參數。 */
-export function tuneLevel(L = AI_LEVELS.normal, S = AI_STYLES.balanced) {
+/** 強度＋打法（＋單打的放寬）＝實際參數。 */
+export function tuneLevel(level = AI_LEVELS.normal, S = AI_STYLES.balanced, single = false) {
+  const L = single && level.single ? { ...level, ...level.single } : level;
   return {
     ...L,
     speed: L.speed + S.speed,

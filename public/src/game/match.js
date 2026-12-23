@@ -2,7 +2,7 @@
 // 由 index.html 拆出；各檔以原生 ES 模組互相匯入，不需建置步驟。
 import * as Rules from '../rules.js';
 import * as Director from '../replay-director.js';
-import { clamp, contactSound, el, points, v } from './core.js';
+import { clamp, el, points, v } from './core.js';
 import { single } from './lessons.js';
 import { AI_LEVELS, chooseShot, reaction, shotTarget, wantsJumpSmash } from './ai.js';
 import { CONTACT_AT, Player, SWING_LEAD } from './player.js';
@@ -18,6 +18,7 @@ import {
   trainingPrefs,
 } from './prefs.js';
 import { Shuttlecock } from './shuttle.js';
+import { buzz, hitSound, play, pointSound } from './sound.js';
 import { TacticsCoach, coveragePlan, explainPoint, interception, recoveryPlan } from './tactics.js';
 
 // 電腦前揮：擊球前 0.13 秒開始揮（比玩家的 0.08 秒長，揮拍看得更完整）。
@@ -113,6 +114,8 @@ export class BadmintonMatch {
     };
     this.incomingToMe = false;
     this.react = null;
+    play.whistle();
+    this.sinceReplay = Infinity; // 距離上次自動回放過了幾分
     coach.resetTally();
     this.serve(0);
   }
@@ -120,6 +123,7 @@ export class BadmintonMatch {
     this.serveIn = null;
     this.formation(side);
     this.hits = 0;
+    this.lastSave = -Infinity; // 最近一次飛撲救球是第幾拍
     this.server = side;
     this.ready = true;
     this.focus = null;
@@ -192,10 +196,11 @@ export class BadmintonMatch {
     hitter.followThrough(this.ball);
     this.game.replay.flight(this.ball);
     this.game.replay.mark(hitter, kind, this.ball.launchSpeed);
-    contactSound(true);
+    hitSound(kind, human);
     if (hitter === this.game.player) this.lastAttempt = null;
     this.receiving = other;
     this.hits++;
+    if (kind === 'save') this.lastSave = this.hits;
     this.short = short;
     const landing = this.ball.to;
     const candidates = team.map(p => ({
@@ -563,6 +568,7 @@ export class BadmintonMatch {
         mine = this.receiving === 0 && this.receiver === me;
       me.swing('save', target);
       me.startDive(target);
+      buzz(24);
       if (!mine) {
         el('shotHelp').textContent = this.receiving !== 0 ? '飛撲太早：對手還在擊球。' : '搭檔接球，飛撲也救不到。';
         return;
@@ -622,7 +628,7 @@ export class BadmintonMatch {
     // 保留時間較長（入門／進階）時先不揮空，等球到再出拍；真的沒打到才顯示揮空。
     const buffer = trainingPrefs().buffer;
     if (buffer < 0.3) {
-      contactSound(false);
+      play.whiff();
       this.game.player.swing(kind, this.ball.model.position);
     }
     this.pending = { kind, time: buffer, whiffLater: buffer >= 0.3 };
@@ -700,7 +706,7 @@ export class BadmintonMatch {
       }
       if (this.pending.time < 0) {
         if (this.pending.whiffLater) {
-          contactSound(false);
+          play.whiff();
           this.game.player.swing(this.pending.kind, this.ball.model.position);
         }
         if (this.pending.kind !== 'save') coach.whiff();
@@ -817,6 +823,8 @@ export class BadmintonMatch {
     if (!this.single && winner === this.server) this.rightCourt[winner] ^= 1;
     this.score[winner]++;
     el('score').textContent = this.score.join(' : ');
+    play.land();
+    pointSound(!winner, this.hits, Rules.gameWinner(this.score, this.target) !== null);
     if (this.stats && this.incomingToMe && !fault) {
       this.stats.incoming++;
       if (coach.first != null) this.stats.reached++;
@@ -899,8 +907,16 @@ export class BadmintonMatch {
       r = g.replay;
     r.finish();
     // 要在 serve() 之前判斷：serve() 會把拍數歸零。
+    this.sinceReplay++;
     const mode = el('autoReplay').value,
-      highlight = Director.isHighlight({ hits: this.hits, lastKind: this.lastKind, fault, cord: this.ball.netCord });
+      highlight = Director.isHighlight({
+        hits: this.hits,
+        lastKind: this.lastKind,
+        fault,
+        cord: this.ball.netCord,
+        save: this.hits - this.lastSave <= 3,
+        since: this.sinceReplay,
+      });
     const done = Rules.gameWinner(this.score, this.target) !== null;
     if (done) {
       g.transition('finished');
@@ -914,7 +930,10 @@ export class BadmintonMatch {
       el('matchInfo').textContent = info + (mine ? '\n輪到你發球。' : '');
     }
     // 比賽結束改顯示結算卡（可從卡片看最後一分），不再自動播放。
-    if (!done && (mode === 'all' || (mode === 'highlight' && highlight))) r.play(true);
+    if (!done && (mode === 'all' || (mode === 'highlight' && highlight))) {
+      r.play(true);
+      this.sinceReplay = 0;
+    }
   }
   // 跳殺：預計在頭頂高處（≥2.15 m）擊球、已到位（離擊球點 0.9 m 內）且沒有在快跑時，擊球前 0.12–0.32 秒起跳（離地 0.42 m），
   // 在接近最高點時擊球。玩家一定起跳（按什麼球都在空中擊球）；電腦先決定這球要不要殺，要殺才跳（殺球比例不變）。

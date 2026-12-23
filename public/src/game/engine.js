@@ -11,8 +11,10 @@ import { BadmintonMatch } from './match.js';
 import { Onboarding } from './onboarding.js';
 import { Player, batchPlayer, setupAvatar } from './player.js';
 import { aiLevel, coach, gameSpeed, setupTraining, shotLabel, shotNames, toast, trainingPrefs } from './prefs.js';
+import { QuickStart } from './quickstart.js';
 import { PointReplay } from './replay.js';
 import { _look } from './shuttle.js';
+import { footsteps, play, setupSound } from './sound.js';
 import { ParallelReview } from './parallel.js';
 import { ABILITIES, measure, record, sparkline, summary, weakest } from './growth.js';
 
@@ -63,11 +65,13 @@ export class SimulatorEngine {
     this.notice = 0;
     el('match').disabled = false;
     setupPrefs();
+    setupSound();
     setupAvatar(this.player);
     this.bind();
     this.setupMobile10();
     setupTraining(this);
     this.onboard = new Onboarding(this);
+    this.quick = new QuickStart();
     this.setupTacticalReplay();
     el('jumpHud').onclick = () => {
       if (this.state === 'rally' && !this.match.ready && !this.replay.playing) this.player.startJump();
@@ -249,6 +253,7 @@ export class SimulatorEngine {
     this.last = t;
     const paused = document.hidden || this.contextLost || document.body.classList.contains('landscape-menu');
     if (paused) {
+      play.bed(0);
       this.accumulator = 0;
       return;
     }
@@ -269,8 +274,15 @@ export class SimulatorEngine {
         this.trainingHUD();
       }
       this.updateCourtVisuals(t);
+      this.crowdNoise();
       this.renderer.render(this.scene, this.viewCamera());
     }
+  }
+  /** 觀眾的低語：課程與步法練習時安靜，比賽中隨來回拍數越來越熱鬧。 */
+  crowdNoise() {
+    const rally = this.state === 'rally' && !this.replay.playing;
+    if (this.tab !== 'matchPanel') play.bed(0);
+    else play.bed(rally ? 0.4 + 0.6 * Math.min(1, this.match.hits / 24) : 0.3);
   }
   setupMobile10() {
     const landscape = matchMedia('(pointer:coarse) and (orientation:landscape) and (max-height:640px)'),
@@ -301,6 +313,8 @@ export class SimulatorEngine {
     records.prepend(el('watch'));
     el('resumeGame').onclick = () => this.setMenu(false);
     el('footworkOnly').checked = storage.read('footwork10', false) === true;
+    // 第一次玩先用「輕鬆、5 分」，幾分鐘就能打完一場；已經玩過的人維持原本的設定。
+    const starter = storage.read('onboarded11', false) ? {} : { pointsTarget: '5', aiLevel: 'easy' };
     for (const [id, key] of [
       ['pointsTarget', 'points11'],
       ['autoReplay', 'autoReplay11'],
@@ -309,8 +323,9 @@ export class SimulatorEngine {
       ['gameSpeed', 'gameSpeed11'],
     ]) {
       const e = el(id),
-        old = storage.read(key, e.value);
+        old = storage.read(key, starter[id] || e.value);
       e.value = old;
+      if (starter[id]) storage.write(key, old);
       if (!e.value) e.value = e.options[0].value;
       e.addEventListener('change', () => {
         storage.write(key, e.value);
@@ -421,6 +436,7 @@ export class SimulatorEngine {
     this.player.update(dt, this.keys, analog);
     this.cam.update(dt);
     this.court.route(this.player.root.position, this.player.target);
+    for (const team of this.match.teams) footsteps(team, dt, this.player);
     if (this.state === 'rally') {
       this.match.update(dt);
       if (!this.match.ready && this.state === 'rally') this.replay.sample(dt);
@@ -702,8 +718,12 @@ export class SimulatorEngine {
             : t.late >= 2
               ? '常常偏晚：球開始下降就準備好，擊球點會比較高。'
               : win
-                ? '打得好！可以試試提高對手強度或加快比賽速度。'
-                : '可以在 選單 → 教學輔助 把難度調成「入門」，或把比賽速度調慢。';
+                ? el('aiLevel').value === 'hard'
+                  ? '打得好！連「困難」都贏了，換個對手打法再挑戰。'
+                  : '打得好！下一場可以把對手強度調到「' + (el('aiLevel').value === 'easy' ? '標準' : '困難') + '」。'
+                : el('aiLevel').value === 'easy'
+                  ? '可以把比賽速度調慢，或到「戰術教室」練習接球。'
+                  : '下一場可以把對手強度調低一級，或把比賽速度調慢。';
     // 能力：本場數值與「這場之前的近況」比較，再存進紀錄
     const a = measure(s, t),
       before = summary(),
@@ -967,6 +987,12 @@ export class SimulatorEngine {
           : live
             ? el('clear')
             : el('match');
+    this.quick.show(
+      controls === 'action' &&
+        this.tab === 'matchPanel' &&
+        (this.state === 'free' || this.state === 'finished') &&
+        !this.replay.playing,
+    );
     const label = pickServe ? '高遠發球' : live || drill ? '揮拍' : action.textContent;
     if (el('padMain').textContent !== label) el('padMain').textContent = label;
     el('padMain').disabled = this.replay.playing || action.disabled;

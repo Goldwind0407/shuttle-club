@@ -50,7 +50,7 @@ export function pickStyle() {
 export const aiStyle = () => AI_STYLES[styleKey];
 /** 對手的實際參數＝選單上的強度＋這場的打法。 */
 export const playerStrain = () => PLAYER_STRAIN[el('aiLevel')?.value] ?? 1;
-export const aiLevel = () => tuneLevel(AI_LEVELS[el('aiLevel')?.value], aiStyle());
+export const aiLevel = () => tuneLevel(AI_LEVELS[el('aiLevel')?.value], aiStyle(), el('format')?.value === 'single');
 // 擊球時機回饋：記下按鍵時間，和球「實際」進入／離開可擊範圍的時間比較，事後告訴玩家早或晚了幾秒。
 // 因為要等球真的到了才知道窗口，揮空的回饋會在球進入範圍（太早）或離開範圍（太晚）時才顯示。
 // 裝置偵測：手機／平板顯示觸控說明，電腦顯示鍵盤說明。開啟時依裝置判斷（主要指標為觸控、瀏覽器回報行動裝置、

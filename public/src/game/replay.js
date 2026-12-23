@@ -211,10 +211,6 @@ export class PointReplay {
     if (this.playing || this.last.length < 2 || !(this.g.match.ready || this.g.state === 'finished')) return;
     this.g.setMenu?.(false);
     el('hitCue').hidden = true;
-    if (auto && !storage.read('replayNote11', false)) {
-      storage.write('replayNote11', true);
-      toast('精彩球會自動慢動作回放，可按「略過回放」跳過。不想自動播放：選單 → 復盤／紀錄 → 得分後自動回放。', 6500);
-    }
     this.restore = this.take();
     this.playing = true;
     this.auto = auto;
@@ -242,17 +238,21 @@ export class PointReplay {
   }
   rate() {
     const r = el('replayRate').value;
-    return r === 'auto' ? Director.playbackRate(this.cursor, this.lastEvents, this.lastLanding?.t ?? null) : Number(r);
+    if (r !== 'auto') return Number(r);
+    const rate = this.auto ? Director.quickRate : Director.playbackRate;
+    return rate(this.cursor, this.lastEvents, this.lastLanding?.t ?? null);
   }
   update(dt) {
     if (this.quiz) this.paused = true;
-    const end = this.last.at(-1).t;
+    // 自動回放在落地後 0.6 秒就收尾，不用等到死球停留時間結束。
+    const land = this.auto && this.lastLanding ? this.lastLanding.t + 0.6 : Infinity,
+      end = Math.min(this.last.at(-1).t, land);
     if (!this.paused) {
       this.cursor = Math.min(end, this.cursor + dt * this.rate());
       if (this.cursor >= end) {
         if (this.auto) {
           this.hold += dt;
-          if (this.hold > 1.4) {
+          if (this.hold > 0.7) {
             this.stop();
             return;
           }
@@ -452,6 +452,11 @@ export class PointReplay {
   }
   stop() {
     if (!this.playing) return;
+    // 第一次自動回放結束後才說明，不擋住回放畫面。
+    if (this.auto && !storage.read('replayNote11', false)) {
+      storage.write('replayNote11', true);
+      toast('剛才是精彩球自動回放。不想看可以關掉：選單 → 復盤／紀錄 → 得分後自動回放。', 5000);
+    }
     this.show(this.restore, this.restore, 0);
     this.trail.visible = this.landMark.visible = false;
     this.g.match.ball.stem.layers.set(0);

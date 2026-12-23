@@ -1,4 +1,4 @@
-// 共用小工具：DOM、向量、儲存、音效、基本 3D 物件。不依賴其他遊戲模組。
+// 共用小工具：DOM、向量、儲存、基本 3D 物件。不依賴其他遊戲模組。
 // 由 index.html 拆出；各檔以原生 ES 模組互相匯入，不需建置步驟。
 import * as T from 'three';
 
@@ -23,47 +23,6 @@ export const storage = {
     } catch {}
   },
 };
-export let audio = null;
-export function unlockAudio() {
-  if (!el('soundOn').checked) return;
-  try {
-    audio ??= new (window.AudioContext || window.webkitAudioContext)();
-    if (audio.state === 'suspended') audio.resume().catch(() => {});
-  } catch {}
-}
-export function contactSound(hit) {
-  if (!audio || !el('soundOn').checked || audio.state !== 'running') return;
-  const now = audio.currentTime,
-    len = hit ? 0.095 : 0.12,
-    buf = audio.createBuffer(1, Math.ceil(audio.sampleRate * len), audio.sampleRate),
-    data = buf.getChannelData(0);
-  for (let i = 0; i < data.length; i++) {
-    const t = i / audio.sampleRate;
-    data[i] =
-      (Math.random() * 2 - 1) * Math.exp(-t / (hit ? 0.012 : 0.038)) * (hit ? 1 : Math.sin((Math.PI * t) / len));
-  }
-  const src = audio.createBufferSource(),
-    filter = audio.createBiquadFilter(),
-    gain = audio.createGain();
-  src.buffer = buf;
-  filter.type = 'bandpass';
-  filter.frequency.value = hit ? 2800 : 680;
-  filter.Q.value = hit ? 0.75 : 0.8;
-  gain.gain.value = hit ? 0.48 : 0.22;
-  src.connect(filter).connect(gain).connect(audio.destination);
-  src.start(now);
-  if (hit) {
-    const osc = audio.createOscillator(),
-      g = audio.createGain();
-    osc.frequency.setValueAtTime(850, now);
-    osc.frequency.exponentialRampToValueAtTime(280, now + 0.035);
-    g.gain.setValueAtTime(0.17, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
-    osc.connect(g).connect(audio.destination);
-    osc.start(now);
-    osc.stop(now + 0.06);
-  }
-}
 export function setupPrefs() {
   const q = storage.read('controls', {});
   el('padSize').value = q.size === 'large' ? 'large' : 'normal';
@@ -80,8 +39,6 @@ export function setupPrefs() {
   };
   for (const id of ['padSize', 'leftHand', 'soundOn']) el(id).addEventListener('change', apply);
   apply();
-  document.addEventListener('pointerdown', unlockAudio, { passive: true });
-  document.addEventListener('keydown', unlockAudio);
 }
 export const mat = color => new T.MeshStandardMaterial({ color, roughness: 0.86 });
 export function mesh(parent, geometry, material, x = 0, y = 0, z = 0) {

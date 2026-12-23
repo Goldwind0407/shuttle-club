@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gameWinner, lineCall } from '../public/src/rules.js';
-import { playbackRate, directorShot, isHighlight, highlightStart } from '../public/src/replay-director.js';
+import { playbackRate, quickRate, directorShot, isHighlight, highlightStart } from '../public/src/replay-director.js';
 
 test('21 分制：20 平須領先 2 分，30 分封頂', () => {
   assert.equal(gameWinner([21, 19]), 0);
@@ -52,11 +52,36 @@ test('導播鏡頭：關鍵擊球特寫、落地鷹眼、其餘主轉播', () =>
   assert.equal(directorShot(.2, events, 4), 'broadcast');
   assert.equal(directorShot(2.4, events, 4), 'close');
   assert.equal(directorShot(3.8, events, 4), 'landing');
-  assert.equal(isHighlight({ hits: 4, lastKind: 'smash' }), true);
-  assert.equal(isHighlight({ hits: 2, lastKind: 'smash' }), false, '發球後一拍就結束的短球不算');
-  assert.equal(isHighlight({ hits: 8, lastKind: 'clear' }), false);
-  assert.equal(isHighlight({ hits: 12, lastKind: 'clear' }), true);
-  assert.equal(isHighlight({ hits: 3, lastKind: 'smash', fault: true }), false);
-  assert.equal(isHighlight({ hits: 1, lastKind: 'lowServe', cord: true }), true);
-  assert.equal(highlightStart([{ t: 1 }, { t: 2 }, { t: 3 }, { t: 4 }], 0), 1.4);
+});
+
+test('精彩球：長回合、殺球得分、擦網或救球得分才播，而且不會連續播', () => {
+  assert.equal(isHighlight({ hits: 9, lastKind: 'smash' }), true);
+  assert.equal(isHighlight({ hits: 4, lastKind: 'smash' }), false, '沒來回幾拍就殺死的球太常見');
+  assert.equal(isHighlight({ hits: 9, lastKind: 'smash', fault: true }), false, '殺球出界不算');
+  assert.equal(isHighlight({ hits: 13, lastKind: 'clear' }), false, '雙打平均就有 11–13 拍');
+  assert.equal(isHighlight({ hits: 20, lastKind: 'clear', fault: true }), true, '長回合不管怎麼結束都算');
+  assert.equal(isHighlight({ hits: 2, lastKind: 'drop', cord: true }), true, '擦網得分');
+  assert.equal(isHighlight({ hits: 2, lastKind: 'drop', cord: true, fault: true }), false);
+  assert.equal(isHighlight({ hits: 5, lastKind: 'clear', save: true }), true, '飛撲救球後得分');
+  assert.equal(isHighlight({ hits: 22, since: 3 }), false, '才剛播過，一般精彩球先不播');
+  assert.equal(isHighlight({ hits: 22, since: 4 }), true);
+  assert.equal(isHighlight({ hits: 31, since: 2 }), true, '難得一見的球隔 2 分就播');
+  assert.equal(isHighlight({ hits: 31, since: 1 }), false, '不會連續兩分都播');
+});
+
+test('自動回放：從倒數第二拍開始，變速連續，整段約 3–8 秒', () => {
+  assert.equal(highlightStart([{ t: 1 }, { t: 2 }, { t: 3 }, { t: 4 }], 0), 2.6);
+  assert.equal(highlightStart([{ t: 1 }, { t: 2 }], .3), .3, '短回合從頭播');
+  // [倒數第二拍到最後一拍, 最後一拍到落地]：近身殺球、一般、兩個高遠球
+  for (const [gap, flight, kind] of [[.5, .3, 'smash'], [1, .8, 'drop'], [1.6, 1.7, 'clear']]) {
+    const events = [{ t: 0, kind: 'clear' }, { t: 2, kind: 'clear' }, { t: 2 + gap, kind }], land = 2 + gap + flight;
+    let clock = 0, prev = null, jump = 0;
+    for (let t = highlightStart(events, 0); t < land + .6; clock += 1 / 1000) {
+      const r = quickRate(t, events, land);
+      if (prev != null) jump = Math.max(jump, Math.abs(r - prev));
+      prev = r; t += r / 1000;
+    }
+    assert.ok(jump < .01, '速度不可硬切：' + jump);
+    assert.ok(clock > 2.5 && clock < 7.4, `${kind}：${clock.toFixed(1)} 秒`);
+  }
 });

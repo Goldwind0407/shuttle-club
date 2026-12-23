@@ -201,29 +201,32 @@ test('自動回放：精彩球會播，普通球和關閉時不播', { timeout: 
   const r = await page.eval(async () => {
     const sleep = ms => new Promise(r => setTimeout(r, ms)), g = __game, m = g.match, $ = id => document.getElementById(id);
     const out = { initial: $('autoReplay').value };
-    $('match').click();
+    $('match').click(); $('toast').hidden = true;
     for (let i = 0; i < 400 && !(m.ball.points && g.replay.frames.length >= 10); i++) { if (m.ready) m.input(false); await sleep(50); }
     // 直接指定這一分怎麼結束，走真正的得分流程，看回放有沒有開始。
-    const point = (mode, hits, lastKind, fault = false) => {
+    const point = (mode, hits, lastKind, fault = false, since = 9) => {
       $('autoReplay').value = mode;
-      Object.assign(m, { hits, lastKind, over: .001, overInfo: { winner: 0, fault, info: '' } });
+      Object.assign(m, { hits, lastKind, sinceReplay: since, lastSave: -Infinity, over: .001, overInfo: { winner: 0, fault, info: '' } });
       m.ball.netCord = false;
       m.pointPause(.01);
       const played = g.replay.playing;
-      if (played) $('replayExit').click();
+      // 第一次的說明不能擋住回放，結束後才出現。
+      if (played && !out.note) { out.note = [$('toast').hidden]; $('replayExit').click(); out.note.push(/自動回放/.test($('toast').textContent) && !$('toast').hidden); }
+      else if (played) $('replayExit').click();
       // 離開回放後補一段畫面，下一分才有東西可播。
       g.replay.frames = g.replay.last.slice();
       return played;
     };
-    out.long = point('highlight', 14, 'clear');
-    out.smash = point('highlight', 5, 'smash');
-    out.plain = point('highlight', 5, 'clear');
-    out.fault = point('highlight', 5, 'smash', true);
+    out.long = point('highlight', 22, 'clear');
+    out.again = [m.sinceReplay, point('highlight', 22, 'clear', false, m.sinceReplay)];
+    out.smash = point('highlight', 9, 'smash');
+    out.plain = point('highlight', 13, 'clear');
+    out.fault = point('highlight', 9, 'smash', true);
     out.all = point('all', 2, 'clear');
     out.off = point('off', 20, 'smash');
     return out;
   });
-  assert.deepEqual(r, { initial: 'highlight', long: true, smash: true, plain: false, fault: false, all: true, off: false });
+  assert.deepEqual(r, { initial: 'highlight', note: [true, true], long: true, again: [0, false], smash: true, plain: false, fault: false, all: true, off: false });
 }));
 
 test('碰網的羽毛不會穿過球網或瞬間翻轉', { timeout: 60000 }, () => withPage('netcord', {}, async page => {
@@ -767,7 +770,7 @@ test('第三期：飛撲、撲球、跳殺使用實拍；飛撲側倒不穿地�
 test('使用者體驗：第一次比賽的操作引導、比賽速度、每分提示、結算卡', { timeout: 120000 }, () => withPage('ux', {}, async page => {
   const r = await page.eval(async () => {
     const sleep = ms => new Promise(r => setTimeout(r, ms)), g = __game, m = g.match, $ = id => document.getElementById(id);
-    $('pointsTarget').value = '5'; $('pointsTarget').dispatchEvent(new Event('change'));
+    $('aiLevel').value = 'normal'; $('pointsTarget').value = '5'; $('pointsTarget').dispatchEvent(new Event('change'));
     $('match').click(); await sleep(300);
     // 引導：第一次比賽出現第 1 步；移動後進到第 2 步
     const onboard = { first: !$('coachCard').hidden && $('coachTitle').textContent };
@@ -935,7 +938,7 @@ test('對手打法：開場提示打法、隨機會換成有特色的打法、�
 test('擊球同步與失誤：揮拍相位到擊球點才出球、拍頭穿過球繼續甩；電腦也先前揮；電腦反應每球不同、偶爾判斷錯；界外球落點圈變紅', { timeout: 120000 }, () => withPage('sync', {}, async page => {
   const r = await page.eval(async () => {
     const g = __game; await g.motionReady; g.renderer.setAnimationLoop(null); window.confirm = () => true;
-    const $ = id => document.getElementById(id); $('autoReplay').value = 'off'; $('pointsTarget').value = '99';
+    const $ = id => document.getElementById(id); $('autoReplay').value = 'off'; $('pointsTarget').value = '99'; $('aiLevel').value = 'normal';
     g.reset(); g.transition('rally'); g.match.start();
     const m = g.match, me = g.player, all = m.teams.flat(), V = me.root.position.constructor, tip = p => p.racket.localToWorld(new V(0, .54, 0));
     const track = [], hits = []; let wait = null, last = 0;
@@ -1096,13 +1099,15 @@ test('慢網路：3 秒沒回應改用快取開啟；有新版時不混用新舊
     await page.goto(own.url + '?debug');
     await page.eval(async () => { await navigator.serviceWorker.ready; if (!navigator.serviceWorker.controller) await new Promise(r => navigator.serviceWorker.addEventListener('controllerchange', r, { once: true })); });
 
+    // 和正常開啟比「多等了多久」：電腦忙的時候開頁本來就慢，不能算成等待。每層匯入都等的話會多 12 秒以上。
+    const plain = await open();
     intercept = () => true; // 連得上但永遠不回應
-    const hung = await open();
-    assert.ok(hung > 2500 && hung < 9000, '首頁沒回應：等約 3 秒就用快取開啟（' + hung + ' ms）');
+    const hung = await open() - plain;
+    assert.ok(hung > 500 && hung < 7500, '首頁沒回應：等約 3 秒就用快取開啟（多 ' + hung + ' ms）');
 
     intercept = p => p !== '/'; // 首頁有回應，模組全部卡住：只等一次 3 秒，不會每層匯入都等
-    const partial = await open();
-    assert.ok(partial < 9000, '模組沒回應：等一次就改用快取（' + partial + ' ms）');
+    const partial = await open() - plain;
+    assert.ok(partial < 7500, '模組沒回應：等一次就改用快取（多 ' + partial + ' ms）');
 
     intercept = (p, res) => { // 新版首頁＋很慢的新模組：必須等到新模組，不能拿舊的湊
       if (p === '/') return res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(html.replace(/(name="version" content=")[^"]*/, '$199.0.0')), true;
@@ -1141,6 +1146,66 @@ test('鍵盤移動：方向鍵和 WASD 走同一個方向，可混按，放開�
 }));
 
 // 小螢幕最容易擠在一起：比分、視角、工具列、搖桿和擊球鍵不能互相重疊或超出畫面，觸控按鈕至少 44 px 高。
+test('快速開始：第一次玩預設輕鬆、5 分，開始鈕上方可直接選單雙打、分數、強度；玩過的人設定不變', { timeout: 60000 }, () => withPage('quickstart', {}, async page => {
+  const state = () => page.eval(() => {
+    const $ = id => document.getElementById(id); __game.padLabels();
+    return {
+      set: [$('format').value, $('pointsTarget').value, $('aiLevel').value], shown: !$('quickSetup').hidden, main: $('padMain').textContent,
+      on: [...document.querySelectorAll('#quickSetup [aria-pressed=true]')].map(b => b.textContent),
+    };
+  });
+  assert.deepEqual(await state(), { set: ['double', '5', 'easy'], shown: true, main: '開始雙打', on: ['雙打', '5 分', '輕鬆'] });
+  const tap = text => page.eval(text => [...document.querySelectorAll('#quickSetup button')].find(b => b.textContent === text).click(), text);
+  for (const t of ['單打', '15 分', '標準']) await tap(t);
+  assert.deepEqual(await state(), { set: ['single', '15', 'normal'], shown: true, main: '開始單打', on: ['單打', '15 分', '標準'] });
+  // 選單改了，捷徑也要跟著變。
+  await page.eval(() => { const e = document.getElementById('aiLevel'); e.value = 'hard'; e.dispatchEvent(new Event('change')); });
+  assert.deepEqual((await state()).on, ['單打', '15 分', '困難']);
+  const playing = await page.eval(() => { document.getElementById('match').click(); __game.padLabels(); return [document.getElementById('quickSetup').hidden, __game.match.target, __game.match.single]; });
+  assert.deepEqual(playing, [true, 15, true], '比賽中不顯示');
+  await page.goto(server.url + '?debug');
+  assert.deepEqual((await state()).set, ['single', '15', 'hard'], '重新開啟後記得上次的選擇');
+  // 舊玩家：做過操作教學、從沒改過這兩項，要維持原本的 21 分、標準。
+  await page.eval(() => { localStorage.clear(); localStorage.setItem('shuttle-v8-onboarded11', 'true'); });
+  await page.goto(server.url + '?debug');
+  assert.deepEqual((await state()).set, ['double', '21', 'normal']);
+}));
+
+test('聲音：擊球越重越響，歡呼不蓋過殺球、不破音；音量與開關有作用並記住', { timeout: 60000 }, () => withPage('sound', {}, async page => {
+  const r = await page.eval(async () => {
+    const { createKit, play } = await import('./src/game/sound.js'), R = 24000, $ = id => document.getElementById(id);
+    // 離線算出聲音，量最響的 50 毫秒（dB）與最高點。
+    const measure = async (act, volume = .7, crowd = true) => {
+      const c = new OfflineAudioContext(1, R * 2, R); act(createKit(c, volume, crowd));
+      const d = (await c.startRendering()).getChannelData(0); let peak = 0, top = 0;
+      for (const x of d) peak = Math.max(peak, Math.abs(x));
+      for (let i = 0; i + 1200 < d.length; i += 300) { let e = 0; for (let j = 0; j < 1200; j++) e += d[i + j] ** 2; top = Math.max(top, e / 1200); }
+      return { peak, db: 10 * Math.log10(top + 1e-12) };
+    };
+    const out = {
+      smash: await measure(k => k.hit(1)), clear: await measure(k => k.hit(.62)), drop: await measure(k => k.hit(.22)), step: await measure(k => k.step(1)),
+      polite: await measure(k => k.cheer(.15)), roar: await measure(k => k.cheer(1)),
+      all: await measure(k => { k.bed(1); k.cheer(1); k.hit(1); k.whistle(true); }, 1),
+      mute: await measure(k => { k.hit(1); k.cheer(1); }, 0), noCrowd: await measure(k => { k.cheer(1); k.bed(1); }, .7, false),
+    };
+    out.locked = play.hit(1) === undefined; // 還沒點過畫面時不發聲、也不出錯
+    $('soundVolume').value = 30; $('soundVolume').dispatchEvent(new Event('input'));
+    $('crowdOn').checked = false; $('crowdOn').dispatchEvent(new Event('change'));
+    out.label = $('volumeText').textContent; return out;
+  });
+  assert.ok(r.smash.db > r.clear.db + 2 && r.clear.db > r.drop.db + 2 && r.drop.db > r.step.db, JSON.stringify(r));
+  assert.ok(r.smash.db > r.roar.db && r.roar.db > r.polite.db + 4, JSON.stringify(r));
+  assert.ok(r.all.peak < 1, '同時發聲也不破音：' + r.all.peak);
+  assert.ok(r.mute.peak < .001 && r.noCrowd.peak < .001, '音量 0 與關閉觀眾聲');
+  assert.equal(r.locked, true); assert.equal(r.label, '30%');
+  await page.goto(server.url + '?debug');
+  assert.deepEqual(await page.eval(() => [document.getElementById('soundVolume').value, document.getElementById('crowdOn').checked]), ['30', false]);
+  // 手機第一次點按（放開手指）後，聲音就要真的啟動。
+  await page.eval(() => { const A = window.AudioContext; window.AudioContext = class extends A { constructor() { super(); window.__audio = this; } }; });
+  await page.tap('#padMain');
+  assert.equal(await page.eval(async () => { for (let i = 0; i < 60 && window.__audio?.state !== 'running'; i++) await new Promise(r => setTimeout(r, 50)); return window.__audio?.state; }), 'running');
+}));
+
 test('介面排版：各種螢幕尺寸不重疊、不超出畫面', { timeout: 90000 }, async () => {
   for (const [width, height, mobile = true] of [[667, 375], [844, 390], [932, 430], [360, 640], [390, 844], [768, 1024], [1024, 700, false], [1440, 900, false]])
     await withPage(`layout-${width}x${height}`, { width, height, mobile }, async page => {
@@ -1163,7 +1228,7 @@ test('介面排版：各種螢幕尺寸不重疊、不超出畫面', { timeout: 
         const fixed = court.filter(s => s !== '#aimHud' && s !== '#jumpHud'); // 橫屏時這兩顆在 #padActions 裡面
         const inPad = () => $('padActions').contains($('aimHud'));
         g.renderer.setAnimationLoop(null);
-        check('首頁', fixed);
+        check('首頁', fixed); if (matchMedia('(pointer:coarse)').matches && !shown($('quickSetup'))) bad.push('首頁：看不到快速設定');
         $('match').click(); $('coachSkip').click(); g.padLabels();
         check('發球', inPad() ? fixed : court);
         g.match.input(false); for (let i = 0; i < 90; i++) g.update(1 / 120, 1 / 120, false); g.padLabels(); g.trainingHUD();

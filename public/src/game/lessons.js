@@ -1,7 +1,8 @@
 // 戰術教室：課程資料與演練流程。
 // 由 index.html 拆出；各檔以原生 ES 模組互相匯入，不需建置步驟。
 import * as T from 'three';
-import { clamp, contactSound, el, storage, v } from './core.js';
+import { clamp, el, storage, v } from './core.js';
+import { hitSound, play } from './sound.js';
 import { coach, noKeys, serveContact, shotLabel, shotNames, trainingPrefs } from './prefs.js';
 import { SWING_LEAD } from './player.js';
 
@@ -851,7 +852,7 @@ export class TacticsLesson {
       this.pending.ttl += SWING_LEAD;
       return;
     }
-    contactSound(false);
+    play.whiff();
     p.swing(kind, b);
     this.tryHit();
   }
@@ -887,7 +888,7 @@ export class TacticsLesson {
     );
     m.ball.launch(start, to, kind !== 'clear', kind, p, false, null, undefined, el('footworkOnly').checked);
     p.followThrough(m.ball);
-    /* 純跑位時自動回球不加隨機失誤：只評跑位，不因運氣碰網而失敗 */ contactSound(true);
+    /* 純跑位時自動回球不加隨機失誤：只評跑位，不因運氣碰網而失敗 */ hitSound(kind, true);
     this.pending = null;
     this.phase = 'return';
     this.say((p.backhand ? '反拍' : '正拍') + '命中 · ' + shotNames[kind]);

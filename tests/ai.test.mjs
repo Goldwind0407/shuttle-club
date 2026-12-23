@@ -27,6 +27,21 @@ test('參數：越難跑得越快、反應越短、越少判斷錯、失誤越�
   assert.equal(PLAYER_STRAIN.normal, 1);
 });
 
+test('單打：輕鬆和標準的對手另外放寬，困難不變，三級仍然一級比一級難', () => {
+  const solo = Object.fromEntries(['easy', 'normal', 'hard'].map(k => [k, tuneLevel(AI_LEVELS[k], AI_STYLES.balanced, true)]));
+  for (const k of ['easy', 'normal']) {
+    const pair = level(k);
+    for (const x of ['speed', 'smash', 'drop', 'open']) assert.ok(solo[k][x] < pair[x], `${k} ${x}`);
+    for (const x of ['delay', 'read', 'misread']) assert.ok(solo[k][x] > pair[x], `${k} ${x}`);
+    assert.ok(solo[k].width[0] < pair.width[0], k + ' 落點沒那麼靠邊');
+  }
+  assert.deepEqual({ ...solo.hard }, { ...level('hard') });
+  for (const [a, b] of [[solo.easy, solo.normal], [solo.normal, solo.hard]]) {
+    for (const x of ['speed', 'smash', 'open', 'assist']) assert.ok(a[x] < b[x], x);
+    for (const x of ['delay', 'read', 'misread', 'strain']) assert.ok(a[x] > b[x], x);
+  }
+});
+
 test('參數：每種強度配每種打法，機率都在 0–0.97、反應至少 0.04 秒', () => {
   for (const l of Object.keys(AI_LEVELS)) for (const s of Object.keys(AI_STYLES)) {
     const L = level(l, s);
